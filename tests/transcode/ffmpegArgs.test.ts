@@ -173,6 +173,18 @@ describe('buildFfmpegArgs per encoder', () => {
     )
   })
 
+  it('nvenc burns image subtitles on an HDR source after CUDA tone-mapping, then downloads the frames', () => {
+    const a = buildFfmpegArgs(job({ burnSubtitleIndex: 1, encoder: NVENC, info: hdr, maxHeight: 1080 }))
+    expect(a.slice(a.indexOf('-hwaccel'), a.indexOf('-hwaccel') + 4)).toEqual(['-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda'])
+    expect(a).not.toContain('-vf')
+    expect(after(a, '-filter_complex')).toBe(
+      '[0:v:0]scale_cuda=w=1920:h=1080,tonemap_cuda=format=nv12:p=bt709:t=bt709:m=bt709:tonemap=bt2390:peak=100:desat=0,hwdownload,format=nv12' +
+        '[base];[0:s:1]scale=1920:1080[sub];[base][sub]overlay=eof_action=pass[v]',
+    )
+    expect(a.join(' ')).toContain('-map [v]')
+    expect(a.join(' ')).toContain('-c:v h264_nvenc')
+  })
+
   it('cpu burns image subtitles with a plain overlay', () => {
     const a = buildFfmpegArgs(job({ burnSubtitleIndex: 2, encoder: CPU }))
     expect(after(a, '-filter_complex')).toBe(
