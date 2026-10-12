@@ -81,7 +81,8 @@ describe('setup API', () => {
     expect(ok.statusCode).toBe(200)
     expect(ok.json()).toMatchObject({ memoryLimitMb: 4096, readAheadSec: 120, keepBehindSec: 30, storageMode: 'full', uploadLimitKbps: 2000 })
     expect(onSettingsChanged).toHaveBeenCalledWith(expect.objectContaining({ uploadLimitKbps: 2000 }))
-    for (const bad of [{ memoryLimitMb: 10 }, { storageMode: 'cloud' }, { uploadLimitKbps: -1 }, { readAheadSec: 1 }]) {
+    expect((await app.inject({ method: 'PUT', url: '/api/settings', payload: { maxTranscodes: 5 } })).json()).toMatchObject({ maxTranscodes: 5 })
+    for (const bad of [{ memoryLimitMb: 10 }, { storageMode: 'cloud' }, { uploadLimitKbps: -1 }, { readAheadSec: 1 }, { maxTranscodes: 0 }, { maxTranscodes: 11 }, { maxTranscodes: 2.5 }]) {
       expect((await app.inject({ method: 'PUT', url: '/api/settings', payload: bad })).statusCode).toBe(400)
     }
   })

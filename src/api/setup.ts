@@ -44,6 +44,7 @@ const settingsSchema = {
       keepBehindSec: { type: 'integer', minimum: 0, maximum: 1800 },
       storageMode: { type: 'string', enum: ['rolling', 'full'] },
       uploadLimitKbps: { type: 'integer', minimum: 0, maximum: 10_000_000 },
+      maxTranscodes: { type: 'integer', minimum: 1, maximum: 10 },
     },
   },
 } as const

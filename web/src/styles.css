@@ -327,6 +327,8 @@ body.tv .mode-badge { font-size: 15px; }
 .torrent-card__release { margin: -4px 0 0; font-size: 13px; }
 .torrent-card__stats { display: flex; flex-wrap: wrap; gap: 16px; font-variant-numeric: tabular-nums; }
 .torrent-card__transcoder { margin: 0; }
+.torrent-card + .torrent-card { margin-top: 14px; }
+.torrent-card__shared { color: var(--accent); }
 .piece-bar { display: flex; height: 18px; border-radius: 3px; overflow: hidden; background: #000; }
 .piece-bar span { flex: 1 1 0; background: var(--accent); }
 .window-bar { position: relative; height: 10px; border-radius: 3px; background: #000; overflow: hidden; }

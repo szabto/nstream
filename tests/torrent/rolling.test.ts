@@ -122,6 +122,37 @@ describe('RollingController', () => {
     expect(c.windowInfo()).toMatchObject({ fromSec: 0 })
   })
 
+  it('per-owner windows: the selection and kept set are the union of every owner\'s window', async () => {
+    const { t, c, store, gain } = mk()
+    c.setWindow(10, 100, 'a')
+    c.setWindow(60, 100, 'b')
+    expect(sorted(t.selected)).toEqual([0, 1, ...range(10, 15), ...range(60, 65), 98, 99])
+    for (const i of [8, 12, 30, 58, 63]) gain(i)
+    await tick()
+    // keep = [7, 15] ∪ [57, 65] ∪ pinned
+    expect(sorted(store.held)).toEqual([8, 12, 58, 63])
+    // Moving one owner leaves the other's window alone.
+    c.setWindow(20, 100, 'a')
+    expect(sorted(t.selected)).toEqual([0, 1, ...range(20, 25), ...range(60, 65), 98, 99])
+    expect(sorted(store.held)).toEqual([58, 63])
+  })
+
+  it('clearWindow(owner) drops only that owner\'s window; windowInfo(owner) reports each', async () => {
+    const { t, c } = mk()
+    c.setWindow(10, 100, 'a')
+    c.setWindow(60, 100, 'b')
+    expect(c.windowInfo('a')).toMatchObject({ playheadSec: 10 })
+    expect(c.windowInfo('b')).toMatchObject({ playheadSec: 60 })
+    expect(c.windowInfo()).toMatchObject({ playheadSec: 60 }) // most recently moved
+    c.clearWindow('b')
+    expect(c.windowInfo('b')).toBeNull()
+    expect(c.windowInfo()).toMatchObject({ playheadSec: 10 })
+    expect(sorted(t.selected)).toEqual([0, 1, ...range(10, 15), 98, 99])
+    c.clearWindow('a')
+    expect(c.windowInfo()).toBeNull()
+    expect(sorted(t.selected)).toEqual([0, 1, 98, 99])
+  })
+
   it('destroy() stops reacting to verified pieces', async () => {
     const { c, store, gain } = mk()
     c.setWindow(10, 100)

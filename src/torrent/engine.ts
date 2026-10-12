@@ -15,7 +15,7 @@ export interface StorageStats {
   memoryBytes: number
   memoryLimitBytes: number
   spilledBytes: number
-  /** Rolling only: the kept window around the playhead, once a position is known. */
+  /** Rolling only: the most recently moved viewer's kept window, once a position is known. */
   window: WindowInfo | null
 }
 
@@ -62,10 +62,18 @@ export interface OpenedTorrent {
   stats(): TorrentStats
   addPeer(addr: string): void
   /**
-   * Moves the playback window (rolling mode: fetch [pos, pos + read-ahead], keep from
-   * pos − keep-behind, evict the rest). A no-op in full mode, where the whole file downloads.
+   * Moves `owner`'s playback window (rolling mode: fetch [pos, pos + read-ahead], keep from
+   * pos − keep-behind, evict what no window or reader needs). Every viewer of a shared torrent
+   * has its own window (owner = session id); the torrent keeps their union. A no-op in full
+   * mode, where the whole file downloads.
    */
-  setWindow(positionSec: number, durationSec: number): void
+  setWindow(positionSec: number, durationSec: number, owner?: string): void
+  /** Drops `owner`'s window (its session ended). */
+  clearWindow(owner: string): void
+  /** `owner`'s window (rolling mode, once a position is known), else null. */
+  windowInfo(owner: string): WindowInfo | null
+  /** Rolling mode: the RAM budget of this torrent's chunk store (later pieces spill beyond it). No-op in full mode. */
+  setMemoryLimit(bytes: number): void
 }
 
 export interface OpenOptions {
@@ -288,7 +296,10 @@ export class TorrentEngine {
       addPeer: (addr) => {
         t.addPeer(addr)
       },
-      setWindow: (positionSec, durationSec) => rolling?.setWindow(positionSec, durationSec),
+      setWindow: (positionSec, durationSec, owner) => rolling?.setWindow(positionSec, durationSec, owner),
+      clearWindow: (owner) => rolling?.clearWindow(owner),
+      windowInfo: (owner) => rolling?.windowInfo(owner) ?? null,
+      setMemoryLimit: (bytes) => hybrid?.setMemoryLimit(bytes),
     }
   }
 }

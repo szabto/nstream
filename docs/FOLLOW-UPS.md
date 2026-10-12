@@ -17,7 +17,8 @@ Known, accepted issues from the reviews (none blocks normal use). Grouped by are
 - Rolling mode re-selects all wanted ranges on every window update (CPU only; correctness fine). Only re-select when the window changes.
 - Legacy partial caches open in full mode; a torrent stays full once opened full; memory/window settings apply to newly opened torrents.
 - Seeding restore re-downloads the `.torrent` from nCore (seeding is lost if the release disappears from search); consider persisting `.torrent` files.
-- DELETE/idle sweeps queue behind a start stuck on nCore/peers; add timeouts to `downloadTorrent`/`engine.open`.
+- A start stuck on nCore/peers holds up only its own client's DELETE/idle sweep and the operations on that torrent (other viewers of it leaving, seeding pause, delete), since the `.torrent` download and `engine.open` run under the per-torrent lock; add timeouts to `downloadTorrent`/`engine.open`.
+- Shrinking the per-torrent memory share (another movie starts streaming through memory) applies to later pieces only: chunks already in RAM stay until evicted, so the total can briefly exceed the limit.
 - Status page: rolling-session rows (0 bytes) are hidden, so their ratio isn't shown; memory accounting excludes in-flight buffers.
 
 ## TV app

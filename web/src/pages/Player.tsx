@@ -95,6 +95,8 @@ export function Player() {
   const [forced, setForced] = useState(false)
   const [subText, setSubText] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
+  /** The last start was refused by the server's transcode limit: what was asked (to retry without transcoding). */
+  const [limitHit, setLimitHit] = useState<{ opts: StartOpts; forced: boolean } | null>(null)
   const [controlsVisible, setControlsVisible] = useState(true)
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   // Read by the hide-timer callback below, which fires asynchronously and must see whichever
@@ -236,6 +238,7 @@ export function Player() {
     // now so the old stream can't fail (connection lost) over the new one. hls.js is swapped in attach().
     avRef.current?.close()
     setError(null)
+    setLimitHit(null)
     setBuffering(true)
     setBufferingSince(Date.now())
     try {
@@ -249,6 +252,8 @@ export function Player() {
       attachRef.current(s, epoch)
     } catch (e) {
       if (epoch !== startEpoch.current) return
+      // Too many viewers transcoding at once: the original quality (direct/remux) may still play.
+      if (e instanceof ApiError && e.code === 'transcode_limit') setLimitHit({ opts, forced: forcedRef.current })
       setError(e instanceof ApiError ? e.message : String(e))
     }
   }, [tmdbId])
@@ -554,8 +559,14 @@ export function Player() {
         <div className="player__error" onClick={(e) => e.stopPropagation()}>
           <p>{error}</p>
           <div className="hero__actions">
-            {session && <button className="btn btn--primary" onClick={() => void start({ torrentId: session.torrentId, audioIndex, subtitleId: session.burnedSubtitleId, startAt: now() })}>Resume</button>}
-            {session && engine === 'avplay' && <button className="btn" onClick={() => onForceTranscode(true)}>Play transcoded</button>}
+            {session && <button className={limitHit?.forced ? 'btn' : 'btn btn--primary'} onClick={() => void start({ torrentId: session.torrentId, audioIndex, subtitleId: session.burnedSubtitleId, startAt: now() })}>Resume</button>}
+            {limitHit?.forced && (
+              <button className="btn btn--primary" onClick={() => { forcedRef.current = false; setForced(false); void start(limitHit.opts) }}>Play original instead</button>
+            )}
+            {limitHit && !limitHit.forced && limitHit.opts.subtitleId && (
+              <button className="btn" onClick={() => void start({ ...limitHit.opts, subtitleId: null })}>Play without burned-in subtitles</button>
+            )}
+            {session && engine === 'avplay' && !limitHit && <button className="btn" onClick={() => onForceTranscode(true)}>Play transcoded</button>}
             <button className="btn" onClick={back}>Choose another version</button>
           </div>
         </div>
