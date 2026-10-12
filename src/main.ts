@@ -6,6 +6,8 @@ import { SettingsStore, loadNcoreCookies, saveNcoreCookies } from './settings/se
 import { macKeychain } from './settings/keychain.ts'
 import { NcoreClient } from './ncore/client.ts'
 import { TmdbClient } from './tmdb/client.ts'
+import { ProgressStore } from './library/progress.ts'
+import { SearchHistory } from './library/searchHistory.ts'
 
 const config = loadConfig()
 for (const dir of [config.dataDir, config.torrentDir, config.hlsDir]) fs.mkdirSync(dir, { recursive: true })
@@ -23,6 +25,8 @@ const ncore = new NcoreClient({
   },
 })
 const tmdb = new TmdbClient({ db, getKey: () => settings.get().tmdbKey, getLang: () => settings.get().lang })
+const progress = new ProgressStore(db)
+const history = new SearchHistory(db)
 
-const app = buildApp({ config, setup: { settings, secrets, ncore, tmdb, db } })
+const app = buildApp({ config, setup: { settings, secrets, ncore, tmdb, db }, browse: { tmdb, progress, history, db, getLang: () => settings.get().lang } })
 await app.listen({ port: config.port, host: config.host })
