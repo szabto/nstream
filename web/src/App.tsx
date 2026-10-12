@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { api } from './api.ts'
 import { Nav } from './components/Nav.tsx'
+import { Home } from './pages/Home.tsx'
+import { Search } from './pages/Search.tsx'
 import { Settings } from './pages/Settings.tsx'
 import { Setup } from './pages/Setup.tsx'
 
@@ -35,8 +37,8 @@ export function App() {
       <Routes>
         <Route path="/setup" element={<Setup onDone={() => { setConfigured(true); navigate('/') }} />} />
         <Route path="/settings" element={<Settings />} />
-        <Route path="/" element={<Placeholder name="Home" />} />
-        <Route path="/search" element={<Placeholder name="Search" />} />
+        <Route path="/" element={<Home />} />
+        <Route path="/search" element={<Search />} />
         <Route path="/movie/:id" element={<Placeholder name="Movie" />} />
         <Route path="/watch/:id" element={<Placeholder name="Player" />} />
         <Route path="*" element={<Navigate to="/" replace />} />
