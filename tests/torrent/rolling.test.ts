@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { EventEmitter } from 'node:events'
+import { Selections } from 'webtorrent/lib/selections.js'
 import { RollingController } from '../../src/torrent/rolling.ts'
 import type { RollingStore, RollingTorrent } from '../../src/torrent/rolling.ts'
 
@@ -128,5 +129,57 @@ describe('RollingController', () => {
     gain(60)
     await tick()
     expect(store.held.has(60)).toBe(true)
+  })
+})
+
+describe('RollingController with WebTorrent\'s real Selections', () => {
+  // Mirrors Torrent#_select/_deselect/_gcSelections: the offset of a selection advances past
+  // verified pieces, and _updateWire only requests pieces in [from + offset, to].
+  function realTorrent() {
+    const sel = new Selections()
+    const have = new Set<number>()
+    const gc = () => {
+      for (const s of sel) {
+        while (have.has(s.from + s.offset) && s.from + s.offset < s.to) s.offset += 1
+        if (s.to === s.from + s.offset && have.has(s.from + s.offset)) s.remove!()
+      }
+    }
+    const t = Object.assign(new EventEmitter(), {
+      pieceLength: 1,
+      bitfield: { get: (i: number) => have.has(i) },
+      select(from: number, to: number, priority?: number) {
+        sel.insert({ from, to, offset: 0, priority: priority ?? 0 })
+        gc()
+      },
+      deselect(from: number, to: number) {
+        sel.remove({ from, to })
+        gc()
+      },
+      _markUnverified(i: number) {
+        have.delete(i)
+      },
+    })
+    const requestable = (p: number) => {
+      for (const s of sel) if (p >= s.from + s.offset && p <= s.to) return true
+      return false
+    }
+    const verify = (from: number, to: number) => {
+      for (let i = from; i <= to; i++) have.add(i)
+      gc()
+    }
+    return { t: t as typeof t & RollingTorrent, requestable, verify }
+  }
+
+  it('a window move that cuts the front of a partly downloaded selection keeps the reader\'s next pieces requestable', () => {
+    const { t, requestable, verify } = realTorrent()
+    const store: RollingStore = { keys: () => [], evict: async () => {} }
+    // 1-byte pieces, 1000 s over 1000 bytes → 1 piece per second.
+    const c = new RollingController(t, store, { fileOffset: 0, fileLength: 1000, readAheadSec: 80, keepBehindSec: 10, headTailPieces: 1 })
+    c.setWindow(100, 1000)
+    const r = c.openReader(120, 999)
+    verify(100, 129)
+    r.advance(10) // cursor 130
+    c.setWindow(110, 1000)
+    for (let p = 130; p <= 139; p++) expect(requestable(p)).toBe(true)
   })
 })

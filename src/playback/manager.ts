@@ -417,6 +417,9 @@ export class PlaybackManager {
     if (!a || a.id !== sessionId) return
     this.active = null
     await a.hls?.stop()
+    // The row may not exist yet (start() failed before its touch, e.g. probe): create it first so
+    // this session's transfer isn't dropped by addTransfer().
+    this.deps.cache.touch(a.torrentId, a.torrent.dir, 0)
     this.flushTransfer(a.torrentId, a.torrent)
     if (this.seeding.has(a.torrentId)) {
       // Full mode: the torrent stays open, finishing its download and seeding.
@@ -481,14 +484,15 @@ export class PlaybackManager {
   private noteDemand(a: Active, t: number): void {
     const duration = a.info?.duration ?? 0
     if (!(duration > 0) || !Number.isFinite(t)) return
-    const ahead = this.deps.getSettings().readAheadSec ?? 60
+    // The torrent's own window read-ahead (captured at open), not the live setting.
+    const ahead = a.torrent.readAheadSec
     if (a.playhead !== null && t >= a.playhead - 1 && t <= a.playhead + ahead) return
     a.playhead = t
     a.torrent.setWindow(t, duration)
   }
 
   /** Opens a torrent in full mode to seed (and finish downloading) it in the background. */
-  private async openSeed(torrentId: string, torrentFile?: Buffer): Promise<void> {
+  private async openSeed(torrentId: string, torrentFile?: Buffer, requireFlag = true): Promise<void> {
     let buf = torrentFile
     if (!buf) {
       const url = this.deps.releases.downloadUrl(torrentId)
@@ -497,7 +501,7 @@ export class PlaybackManager {
     }
     const t = await this.deps.engine.open(buf, torrentId, this.openOptions('full'))
     if (t.mode !== 'full') return // playing from the memory window right now; picked up at end()
-    if (!this.deps.cache.seedingIds().includes(torrentId)) {
+    if (requireFlag && !this.deps.cache.seedingIds().includes(torrentId)) {
       // paused while it was opening
       if (this.active?.torrentId !== torrentId) await this.closeTorrent(torrentId)
       return
@@ -523,9 +527,10 @@ export class PlaybackManager {
    */
   setSeeding(torrentId: string, enabled: boolean): Promise<'ok' | 'not_found'> {
     return this.enqueue(async () => {
-      if (!this.deps.cache.setSeeding(torrentId, enabled)) return 'not_found'
+      if (!this.deps.cache.all().some((e) => e.torrentId === torrentId)) return 'not_found'
       const isActive = this.active?.torrentId === torrentId
       if (!enabled) {
+        this.deps.cache.setSeeding(torrentId, false)
         const t = this.seeding.get(torrentId)
         this.seeding.delete(torrentId)
         if (t && !isActive) {
@@ -535,13 +540,15 @@ export class PlaybackManager {
         }
         return 'ok'
       }
-      if (this.seeding.has(torrentId)) return 'ok'
-      if (isActive) {
-        // Full already: seed from now on. Rolling: switched to full when the session ends.
-        if (this.active!.torrent.mode === 'full') this.seeding.set(torrentId, this.active!.torrent)
+      if (this.seeding.has(torrentId) || isActive) {
+        // Active + full: seed from now on. Active + rolling: switched to full when the session ends.
+        if (isActive && this.active!.torrent.mode === 'full') this.seeding.set(torrentId, this.active!.torrent)
+        this.deps.cache.setSeeding(torrentId, true)
         return 'ok'
       }
-      await this.openSeed(torrentId)
+      // Persist the flag only once the torrent is actually open (a failure leaves it unflagged).
+      await this.openSeed(torrentId, undefined, false)
+      this.deps.cache.setSeeding(torrentId, true)
       return 'ok'
     })
   }

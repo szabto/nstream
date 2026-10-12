@@ -43,7 +43,7 @@ type FakeTorrent = OpenedTorrent & { counters: { received: number; uploaded: num
 function fakeTorrent(key: string, dir: string, mode: 'rolling' | 'full' = 'full'): FakeTorrent {
   const counters = { received: 6, uploaded: 4 }
   return {
-    key, infoHash: `hash-${key}`, dir, mode, torrentFile: Buffer.from(`torrent-${key}`), counters,
+    key, infoHash: `hash-${key}`, dir, mode, readAheadSec: 60, torrentFile: Buffer.from(`torrent-${key}`), counters,
     setWindow: vi.fn(),
     files: [{ name: 'movie.mkv', path: 'M/movie.mkv', length: 100 }, { name: 'movie.hun.srt', path: 'M/movie.hun.srt', length: 10 }],
     videoIndex: 0,
@@ -92,7 +92,7 @@ function setup(over: { settings?: Record<string, unknown> } = {}) {
     cache,
     hlsDir: path.join(root, 'hls'),
     internalBaseUrl: 'http://127.0.0.1:8080',
-    getSettings: () => ({ lang: 'hu', cacheLimitGb: 100, ...over.settings }),
+    getSettings: () => ({ lang: 'hu' as const, cacheLimitGb: 100, ...over.settings }),
     onError: (msg) => void errors.push(msg),
     probe,
     readKeyframes,
@@ -595,6 +595,35 @@ describe('PlaybackManager storage modes', () => {
     expect(mgr.activeTorrent()).toMatchObject({ lifetimeDownloaded: 6, lifetimeUploaded: 104 })
     await mgr.end(s2.sessionId)
     expect(cache.all()[0]).toMatchObject({ downloadedBytes: 6, uploadedBytes: 104 })
+  })
+
+  it('end() after a failed first start (probe) still records that session\'s transfer', async () => {
+    const { mgr, probe, cache } = setup()
+    probe.mockRejectedValueOnce(new Error('ffprobe exploded'))
+    await expect(mgr.start({ tmdbId: 1, torrentId: '42' })).rejects.toThrow('ffprobe exploded')
+    expect(cache.all().find((e) => e.torrentId === '42')).toMatchObject({ downloadedBytes: 6, uploadedBytes: 4 })
+  })
+
+  it('setSeeding(true) persists the flag only once the torrent opened; a failure leaves it unflagged and rejects', async () => {
+    const { mgr, cache, ncore } = setup()
+    cache.touch('42', '/x/42', 100)
+    ncore.downloadTorrent.mockRejectedValueOnce(new Error('ncore down'))
+    await expect(mgr.setSeeding('42', true)).rejects.toThrow('ncore down')
+    expect(cache.all()[0].seeding).toBe(false)
+    expect(mgr.seedingTorrents()).toEqual([])
+    expect(await mgr.setSeeding('42', true)).toBe('ok')
+    expect(cache.all()[0].seeding).toBe(true)
+  })
+
+  it('seek detection uses the read-ahead the torrent was opened with, not a later settings change', async () => {
+    const settings: Record<string, unknown> = { readAheadSec: 60 }
+    const { mgr, opened } = setup({ settings })
+    const s = await mgr.start({ tmdbId: 1, torrentId: '42', startAt: 600 })
+    const t = opened.get('42')!
+    settings.readAheadSec = 1800 // changed after open
+    t.setWindow.mockClear()
+    await mgr.segment(s.sessionId, 150) // 900 s: beyond the torrent's 60 s read-ahead → a seek
+    expect(t.setWindow).toHaveBeenLastCalledWith(900, 6000)
   })
 
   it('removeCached() of a seeding torrent stops seeding and deletes it', async () => {

@@ -60,9 +60,9 @@ interface ReaderState {
  * cleared from the bitfield, so it is re-fetched if it is needed again.
  *
  * WebTorrent merges overlapping non-stream selections and `deselect()` cuts ranges out of any
- * selection, so this keeps its own per-piece view and applies only the difference: newly wanted
- * runs are selected first, then runs no longer wanted are deselected (never toggling interest off
- * in between). A selection WebTorrent garbage-collects once complete never matters: kept pieces
+ * selection, so this keeps its own per-piece view: newly wanted runs are selected first, runs no
+ * longer wanted are deselected (never toggling interest off in between), and every wanted run is
+ * selected again last so no cut selection keeps a stale offset (see apply()). A selection WebTorrent garbage-collects once complete never matters: kept pieces
  * are never evicted, so they stay verified.
  */
 export class RollingController {
@@ -175,9 +175,17 @@ export class RollingController {
     }
     for (let i = 0; i < n; i++) keep[i] |= want[i]
 
-    // Select newly wanted runs first, then deselect runs no longer wanted.
-    this.runs((i) => want[i] === 1 && this.selected[i] === 0, (a, b) => this.t.select(a, b, 1))
-    this.runs((i) => want[i] === 0 && this.selected[i] === 1, (a, b) => this.t.deselect(a, b))
+    // Select newly wanted runs, deselect runs no longer wanted, then re-select EVERY wanted run.
+    // WebTorrent's Selections.remove() keeps an item's `offset` (pieces already passed by
+    // _gcSelections) when it cuts the item's front, and _updateWire requests only from
+    // `from + offset` — so a cut item would skip the pieces right after the cut (a reader's next
+    // pieces, never requested → stall). The final insert merges over every wanted item with a
+    // fresh offset 0 (gc advances it again past verified pieces). Selecting new runs before the
+    // deselect keeps interest from flapping off when the window jumps.
+    const wanted = (i: number) => want[i] === 1
+    this.runs((i) => wanted(i) && this.selected[i] === 0, (a, b) => this.t.select(a, b, 1))
+    this.runs((i) => !wanted(i) && this.selected[i] === 1, (a, b) => this.t.deselect(a, b))
+    this.runs(wanted, (a, b) => this.t.select(a, b, 1))
     this.selected = want
     this.kept = keep
     this.sweep()

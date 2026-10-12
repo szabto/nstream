@@ -51,8 +51,8 @@ export function Movie() {
   }
 
   useEffect(() => {
-    if (params.get('play') === '1' && !checking && selected) navigate(`/watch/${tmdbId}?torrent=${selected}`, { replace: true })
-  }, [params, checking, selected, tmdbId, navigate])
+    if (params.get('play') === '1' && !checking && selected) navigate(`/watch/${tmdbId}?torrent=${selected}${storageQuery}`, { replace: true })
+  }, [params, checking, selected, tmdbId, navigate, storageQuery])
 
   useAutoFocus([page, selected])
 

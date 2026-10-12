@@ -78,3 +78,22 @@ declare module 'webtorrent' {
     destroy(cb?: (err?: Error) => void): void
   }
 }
+
+declare module 'webtorrent/lib/selections.js' {
+  export interface SelectionItem {
+    from: number
+    to: number
+    offset: number
+    priority?: number
+    isStreamSelection?: boolean
+    remove?: () => void
+  }
+  export class Selections {
+    insert(item: SelectionItem): void
+    remove(item: { from: number; to: number; isStreamSelection?: boolean }): void
+    sort(fn?: (a: SelectionItem, b: SelectionItem) => number): void
+    get length(): number
+    get(i: number): SelectionItem
+    [Symbol.iterator](): Iterator<SelectionItem>
+  }
+}

@@ -185,6 +185,8 @@ describe('torrents API', () => {
     expect(ok.statusCode).toBe(200)
     expect(manager.setSeeding).toHaveBeenCalledWith('42', false)
     expect((await app.inject({ method: 'POST', url: '/api/torrents/42/seeding', payload: {} })).statusCode).toBe(400)
+    ;(manager.setSeeding as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('ncore down'))
+    expect((await app.inject({ method: 'POST', url: '/api/torrents/42/seeding', payload: { enabled: true } })).statusCode).toBe(500)
     const { app: missing } = setup({ seedingResult: 'not_found' })
     expect((await missing.inject({ method: 'POST', url: '/api/torrents/x/seeding', payload: { enabled: true } })).statusCode).toBe(404)
   })

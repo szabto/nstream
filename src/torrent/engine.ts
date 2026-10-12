@@ -54,6 +54,8 @@ export interface OpenedTorrent {
   video: StreamableFile
   subtitles: { index: number; name: string }[]
   mode: StorageMode
+  /** Read-ahead (s) the rolling window was opened with (later settings changes don't apply to it). */
+  readAheadSec: number
   /** The .torrent this was opened from (lets a caller reopen it in another mode). */
   torrentFile: Buffer
   readFile(index: number): Promise<Buffer>
@@ -254,6 +256,7 @@ export class TorrentEngine {
       files,
       videoIndex,
       mode,
+      readAheadSec: opts.readAheadSec ?? 60,
       torrentFile: Buffer.from(t.torrentFile),
       video: {
         name: video.name,
