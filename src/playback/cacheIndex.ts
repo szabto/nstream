@@ -22,6 +22,18 @@ export interface CacheEntryMeta {
   sizeBytes?: number
 }
 
+/**
+ * What may not be deleted, checked live: `isProtected` is asked again right before each removal,
+ * inside `lock(torrentId)` when given (the torrent pool's lock), so a start that claims an entry
+ * while eviction runs is never deleted under it.
+ */
+export interface EvictionGuard {
+  isProtected(torrentId: string): boolean
+  lock?: <T>(torrentId: string, fn: () => Promise<T>) => Promise<T>
+}
+
+const guardOf = (p: Set<string> | EvictionGuard): EvictionGuard => (p instanceof Set ? { isProtected: (id) => p.has(id) } : p)
+
 export function chooseEvictions(entries: CacheEntry[], limitBytes: number, active: Set<string>): CacheEntry[] {
   let total = entries.reduce((sum, e) => sum + e.bytes, 0)
   const out: CacheEntry[] = []
@@ -160,12 +172,15 @@ export class CacheIndex {
     }))
   }
 
-  evict(limitBytes: number, active: Set<string>): Promise<string[]> {
-    return this.removeAll(chooseEvictions(this.all(), limitBytes, active))
+  evict(limitBytes: number, protect: Set<string> | EvictionGuard): Promise<string[]> {
+    const guard = guardOf(protect)
+    const entries = this.all()
+    return this.removeAll(chooseEvictions(entries, limitBytes, new Set(entries.map((e) => e.torrentId).filter((id) => guard.isProtected(id)))), guard)
   }
 
-  clear(active: Set<string>): Promise<string[]> {
-    return this.removeAll(this.all().filter((e) => !active.has(e.torrentId) && !e.seeding))
+  clear(protect: Set<string> | EvictionGuard): Promise<string[]> {
+    const guard = guardOf(protect)
+    return this.removeAll(this.all().filter((e) => !guard.isProtected(e.torrentId) && !e.seeding), guard)
   }
 
   /** Removes one torrent's cache dir + row. Returns false if the torrent is not cached. */
@@ -178,10 +193,19 @@ export class CacheIndex {
     return true
   }
 
-  private async removeAll(entries: CacheEntry[]): Promise<string[]> {
+  private async removeAll(entries: CacheEntry[], guard: EvictionGuard): Promise<string[]> {
     const removed: string[] = []
-    for (const e of entries) {
-      if (await this.remove(e.torrentId)) removed.push(e.torrentId)
+    for (const { torrentId } of entries) {
+      // Re-checked live (the list is a snapshot): claimed or set seeding since → kept.
+      const run = async () => {
+        if (guard.isProtected(torrentId)) return false
+        const row = this.db.prepare('SELECT seeding FROM cache_entries WHERE torrent_id = ?').get(torrentId) as { seeding: number } | undefined
+        if (!row || row.seeding === 1) return false
+        return this.remove(torrentId)
+      }
+      // Checked before the lock too: a start stuck under its torrent's lock is protected, so it can't stall eviction.
+      if (guard.isProtected(torrentId)) continue
+      if (await (guard.lock ? guard.lock(torrentId, run) : run())) removed.push(torrentId)
     }
     return removed
   }

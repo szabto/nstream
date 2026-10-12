@@ -23,6 +23,7 @@ const item = (over: Partial<DownloadInfo> = {}): DownloadInfo => ({
   etaSec: 100,
   lastError: null,
   retryAt: null,
+  waiting: false,
   ...over,
 })
 

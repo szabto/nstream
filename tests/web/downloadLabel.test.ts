@@ -13,6 +13,7 @@ it('card badge: percentage while downloading, "Downloaded" when complete', () =>
 it('state text and ETA', () => {
   expect(downloadStateText({ state: 'queued', progress: 0 })).toBe('Queued')
   expect(downloadStateText({ state: 'active', progress: 0.5 })).toBe('Downloading · 50%')
+  expect(downloadStateText({ state: 'active', progress: 0, waiting: true })).toBe('Waiting — reopens on disk when playback ends')
   expect(downloadStateText({ state: 'paused', progress: 0.5 })).toBe('Paused · 50%')
   expect(downloadStateText({ state: 'complete', progress: 1 })).toBe('Downloaded · seeding')
   expect(downloadStateText({ state: 'error', progress: 0.1 })).toBe('Failed')

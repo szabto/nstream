@@ -11,7 +11,8 @@ export function downloadBadge(d: DownloadBadge | null): string | null {
 }
 
 /** A download's state for the movie page / Torrents page. */
-export function downloadStateText(d: { state: DownloadState; progress: number }): string {
+export function downloadStateText(d: { state: DownloadState; progress: number; waiting?: boolean }): string {
+  if (d.state === 'active' && d.waiting) return 'Waiting — reopens on disk when playback ends'
   switch (d.state) {
     case 'queued':
       return 'Queued'

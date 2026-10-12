@@ -9,6 +9,9 @@ Known, accepted issues from the reviews (none blocks normal use). Grouped by are
 - Remux runs that keep crashing never fall back to transcode automatically (Force transcode works).
 - Open-GOP HEVC remux cutting is untested; a wrong SeekHead Cues pointer gives up instead of tail-scanning; a non-timeout keyframe read error is cached as "no index".
 - Text-subtitle cue spanning a seek point is not shown (spec limitation).
+- The HLS fallback of a direct-play session (started only if direct play fails) can transcode without counting against `maxTranscodes`.
+- A start refused with `transcode_limit` has already ended that client's previous session; the player keeps the dead session id until the user acts.
+- StatsPanel's 1 s polling keeps running while the player controls are hidden.
 - Release switch inside the player sends its progress report without waiting (≤10 s of resume position can be lost).
 - `-tune ll` on NVENC may cost some quality; consider `-tune hq` after watching on the NAS.
 - CPU tone-map fallback assumes 10-bit HDR input.
@@ -21,6 +24,9 @@ Known, accepted issues from the reviews (none blocks normal use). Grouped by are
 - Shrinking the per-torrent memory share (another movie starts streaming through memory) applies to later pieces only: chunks already in RAM stay until evicted, so the total can briefly exceed the limit.
 - Status page: rolling-session rows (0 bytes) are hidden, so their ratio isn't shown; memory accounting excludes in-flight buffers.
 - Background downloads: restore re-downloads the `.torrent` from nCore like seeding restore (a release gone from nCore turns the download into `error`; nCore down retries with backoff, in memory only); completion is noticed by a 5 s poll and the cache limit is enforced every 30 s per open download, so the disk can briefly overshoot by what downloads in 30 s; lowering `maxActiveDownloads` doesn't pause downloads already running; `cache_full` compares the release size with the limit minus downloads (full size) and seeding/playing torrents' last recorded bytes; an nCore error for a deleted torrent that isn't a NotFoundError is retried (capped at 10 min) rather than marked `error`.
+- Movie page doesn't show a download's retrying state (last error / next try); only the Torrents page does.
+- After an nCore login failure, downloads stay blocked (no retries, no promotions) until the user resumes one; fixing the login in Settings alone doesn't unblock them.
+- Seeding restore failures at boot are reported but not retried (downloads retry with backoff).
 - Movie page shows only the most recently added download of a movie (another release's download of the same movie is managed on the Torrents page).
 - Idle-sweep ends are no longer awaited by `sweepIdle()` (a stuck client can't stall it); a failing end is only logged.
 

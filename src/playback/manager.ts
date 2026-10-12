@@ -22,7 +22,7 @@ import { pickAudio } from '../transcode/tracks.ts'
 import { activeEncoder } from '../transcode/encoders.ts'
 import type { Encoder } from '../transcode/encoders.ts'
 import { diskUsage } from './cacheIndex.ts'
-import type { CacheIndex } from './cacheIndex.ts'
+import type { CacheIndex, EvictionGuard } from './cacheIndex.ts'
 import { KeyedQueue } from './keyedQueue.ts'
 import { DownloadQueue } from './downloads.ts'
 import type { DownloadStore } from './downloads.ts'
@@ -219,7 +219,7 @@ export class PlaybackManager {
       fetchTorrent: (id) => this.fetchTorrent(id),
       releaseUserLocked: (id, user) => this.releaseLocked(id, user),
       removeFiles: (id) => this.removeCached(id),
-      evict: async () => void (await deps.cache.evict(deps.getSettings().cacheLimitGb * GB, this.protectedIds())),
+      evict: async () => void (await deps.cache.evict(deps.getSettings().cacheLimitGb * GB, this.evictionGuard())),
       getSettings: () => deps.getSettings(),
       now: this.now,
       onError: deps.onError,
@@ -523,7 +523,7 @@ export class PlaybackManager {
       s.entry.torrent.clearWindow(s.id)
       await this.release(s.torrentId, s.id)
     }
-    await this.deps.cache.evict(this.deps.getSettings().cacheLimitGb * GB, this.protectedIds())
+    await this.deps.cache.evict(this.deps.getSettings().cacheLimitGb * GB, this.evictionGuard())
   }
 
   private release(torrentId: string, user: string): Promise<void> {
@@ -733,8 +733,13 @@ export class PlaybackManager {
     return new Set([...this.pool.inUse(), ...this.downloads.ids()])
   }
 
+  /** Protection checked live before each deletion, under the torrent's lock (see EvictionGuard). */
+  private evictionGuard(): EvictionGuard {
+    return { isProtected: (id) => this.protectedIds().has(id), lock: (id, fn) => this.pool.withLock(id, fn) }
+  }
+
   clearCache(): Promise<string[]> {
-    return this.deps.cache.clear(this.protectedIds())
+    return this.deps.cache.clear(this.evictionGuard())
   }
 
   /**

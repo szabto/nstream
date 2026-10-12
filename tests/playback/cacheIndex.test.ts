@@ -117,4 +117,32 @@ describe('CacheIndex', () => {
     expect(await idx.remove('../keep')).toBe(true)
     expect(fs.existsSync(path.join(root, 'keep'))).toBe(true)
   })
+
+  it('evict()/clear() with a live guard: each removal re-checks protection under the torrent\'s lock', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ns-cache-live-'))
+    let t = 0
+    const idx = new CacheIndex(openDb(':memory:'), () => ++t, root)
+    for (const id of ['a', 'b', 'c']) {
+      fs.mkdirSync(path.join(root, id))
+      fs.writeFileSync(path.join(root, id, 'f'), 'x')
+      idx.touch(id, path.join(root, id), 100)
+    }
+    const claimed = new Set<string>()
+    const locked: string[] = []
+    const guard = {
+      isProtected: (id: string) => claimed.has(id),
+      lock: async <T,>(id: string, fn: () => Promise<T>): Promise<T> => {
+        locked.push(id)
+        if (id === 'b') claimed.add('b') // a start claimed b while eviction waited for b's lock
+        return fn()
+      },
+    }
+    expect(await idx.evict(0, guard)).toEqual(['a', 'c'])
+    expect(locked).toEqual(['a', 'b', 'c'])
+    expect(fs.existsSync(path.join(root, 'b', 'f'))).toBe(true)
+    // Already protected before its turn: skipped without even taking the lock.
+    locked.length = 0
+    expect(await idx.clear(guard)).toEqual([])
+    expect(locked).toEqual([])
+  })
 })

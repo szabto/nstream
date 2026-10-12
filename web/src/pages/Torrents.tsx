@@ -54,7 +54,7 @@ function Downloads({ rows, onChanged }: { rows: DownloadRowPayload[]; onChanged:
           <div className="bar"><span style={{ width: `${Math.min(100, d.progress * 100)}%` }} /></div>
           <div className="torrent-card__stats">
             <span className="muted">{formatBytes(d.sizeBytes)} · {(d.progress * 100).toFixed(1)}%</span>
-            {d.state === 'active' && (
+            {d.state === 'active' && !d.waiting && (
               <>
                 <span>↓ {formatSpeed(d.downloadSpeed)}</span>
                 <span>{d.peers} peers</span>

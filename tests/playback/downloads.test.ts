@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import fs from 'node:fs'
 import path from 'node:path'
-import { CacheFullError, NotFoundError } from '../../src/errors.ts'
+import { CacheFullError, NcoreAuthError, NotFoundError } from '../../src/errors.ts'
 import { DISK_REFRESH_MS, downloadBadges } from '../../src/playback/downloads.ts'
 import { setup } from '../helpers/manager.ts'
 
@@ -374,5 +374,68 @@ describe('DownloadQueue (background downloads)', () => {
     unblock()
     await stuck
     expect(states(mgr)).toEqual([['1', 'complete']])
+  })
+
+  it('the periodic disk measurement never re-creates the cache row of a download deleted meanwhile', async () => {
+    const { mgr, cache, root } = setup({ releaseSize: GB })
+    mgr.downloads.add({ tmdbId: 603, torrentId: '1' })
+    await mgr.downloads.whenIdle()
+    // Many files: the dir walk takes a while.
+    for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(root, 't', '1', `piece${i}`), 'x')
+    const ticking = mgr.downloads.tick() // measures the download dir…
+    const removing = mgr.downloads.remove('1', true) // …while its files are deleted
+    await Promise.all([ticking, removing])
+    expect(cache.all()).toEqual([])
+    expect(mgr.downloads.list()).toEqual([])
+  })
+
+  it('an nCore login failure: that download → error ("check Settings"), no retry, nothing else tries nCore until the user resumes one', async () => {
+    const first = setup({ releaseSize: GB, settings: { maxActiveDownloads: 1 } })
+    for (const id of ['1', '2', '3']) first.mgr.downloads.add({ tmdbId: 603, torrentId: id })
+    await first.mgr.downloads.whenIdle()
+    await first.mgr.shutdown()
+
+    const second = setup({ db: first.db, root: first.root, releaseSize: GB, settings: { maxActiveDownloads: 1 } })
+    second.ncore.downloadTorrent.mockRejectedValue(new NcoreAuthError())
+    await second.mgr.restoreDownloads()
+    expect(states(second.mgr)).toEqual([['1', 'error'], ['2', 'queued'], ['3', 'queued']])
+    expect(second.mgr.downloads.list()[0]).toMatchObject({ error: 'nCore login failed — check Settings', retryAt: null })
+    second.advance(60 * 60_000)
+    await second.mgr.downloads.tick()
+    await second.mgr.downloads.whenIdle()
+    expect(second.ncore.downloadTorrent).toHaveBeenCalledTimes(1)
+    expect(states(second.mgr)).toEqual([['1', 'error'], ['2', 'queued'], ['3', 'queued']])
+
+    second.ncore.downloadTorrent.mockResolvedValue(Buffer.from('d4:infoe'))
+    expect(await second.mgr.downloads.resume('1')).toBe('ok') // the user fixed the login
+    await second.mgr.downloads.whenIdle()
+    // Back in the queue behind the others; the first in line starts.
+    expect(states(second.mgr)).toEqual([['1', 'queued'], ['2', 'active'], ['3', 'queued']])
+  })
+
+  it('forget() (Torrents page delete) drops a pending retry and the disk-measure throttle', async () => {
+    const { mgr, ncore } = setup({ releaseSize: GB })
+    ncore.downloadTorrent.mockRejectedValueOnce(new Error('timeout'))
+    mgr.downloads.add({ tmdbId: 603, torrentId: '1' })
+    await mgr.downloads.whenIdle()
+    expect(mgr.downloads.list()[0].lastError).toBe('timeout')
+    expect(await mgr.removeCached('1')).toBe('removed')
+    mgr.downloads.add({ tmdbId: 603, torrentId: '1' })
+    await mgr.downloads.whenIdle()
+    expect(mgr.downloads.list()[0]).toMatchObject({ state: 'active', lastError: null, retryAt: null })
+    const internals = mgr.downloads as unknown as { retries: Map<string, unknown>; measuredAt: Map<string, number> }
+    await mgr.downloads.tick()
+    expect(internals.measuredAt.has('1')).toBe(true)
+    mgr.downloads.forget('1')
+    expect(internals.measuredAt.has('1')).toBe(false)
+    expect(internals.retries.has('1')).toBe(false)
+  })
+
+  it('a download waiting for a memory-streaming viewer says so: no fake progress, speed or ETA', async () => {
+    const { mgr } = setup({ releaseSize: GB })
+    await mgr.start({ tmdbId: 603, torrentId: '1', clientId: 'tv' })
+    mgr.downloads.add({ tmdbId: 603, torrentId: '1' })
+    await mgr.downloads.whenIdle()
+    expect(mgr.downloads.list()[0]).toMatchObject({ state: 'active', waiting: true, etaSec: null, downloadSpeed: 0, progress: 0 })
   })
 })

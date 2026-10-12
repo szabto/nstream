@@ -1,5 +1,5 @@
 import type { Db } from '../db/index.ts'
-import { CacheFullError, NotFoundError } from '../errors.ts'
+import { CacheFullError, NcoreAuthError, NotFoundError } from '../errors.ts'
 import { errText } from '../log.ts'
 import type { Release } from '../ncore/types.ts'
 import { diskUsage } from './cacheIndex.ts'
@@ -35,6 +35,8 @@ export interface DownloadInfo extends DownloadRow {
   /** A transient failure (nCore / network) being retried: its message and when the next try is (ms). */
   lastError: string | null
   retryAt: number | null
+  /** Active but held in a viewer's memory window: it reopens on disk when that playback ends. */
+  waiting: boolean
 }
 
 /** What a movie card / the movie page shows ("⬇ 45%", "Downloaded"). */
@@ -199,6 +201,11 @@ export class DownloadQueue {
   /** When each open download's on-disk bytes were last measured. */
   private readonly measuredAt = new Map<string, number>()
   private ticking = false
+  /**
+   * nCore rejected the login: no download touches nCore (no retries, no promotions) until the user
+   * resumes one — repeated failed logins risk a captcha / lockout of the account.
+   */
+  private authBlocked = false
 
   constructor(deps: DownloadQueueDeps) {
     this.deps = deps
@@ -247,6 +254,7 @@ export class DownloadQueue {
     const row = this.deps.store.get(torrentId)
     if (!row) return 'not_found'
     if (row.state !== 'paused' && row.state !== 'error') return 'invalid_state'
+    this.authBlocked = false // the user's call: try nCore again
     this.deps.store.requeue(torrentId)
     this.pump()
     return 'ok'
@@ -273,6 +281,8 @@ export class DownloadQueue {
 
   /** Forgets a download whose files were deleted elsewhere (Torrents page). Returns whether there was one. */
   forget(torrentId: string): boolean {
+    this.retries.delete(torrentId)
+    this.measuredAt.delete(torrentId)
     return this.deps.store.delete(torrentId)
   }
 
@@ -288,6 +298,7 @@ export class DownloadQueue {
 
   /** Starts queued downloads (FIFO) while fewer than `maxActiveDownloads` are active. */
   pump(): void {
+    if (this.authBlocked) return
     const { store } = this.deps
     const max = this.deps.getSettings().maxActiveDownloads ?? 3
     let active = store.all().filter((r) => r.state === 'active').length
@@ -318,7 +329,7 @@ export class DownloadQueue {
         const id = row.torrentId
         const retry = this.retries.get(id)
         if (retry) {
-          if (now >= retry.retryAt && !retry.running) {
+          if (now >= retry.retryAt && !retry.running && !this.authBlocked) {
             retry.running = true // one attempt at a time, however long nCore takes
             void this.sync(id)
           }
@@ -333,10 +344,18 @@ export class DownloadQueue {
         }
         const last = this.measuredAt.get(id)
         if (last === undefined || now - last >= DISK_REFRESH_MS) {
-          const t = pool.get(id)!.torrent
-          cache.touch(id, t.dir, await diskUsage(t.dir))
-          this.measuredAt.set(id, now)
-          measured = true
+          // Under the lock: a delete of this download (files and row) can't interleave with the
+          // dir walk and have its cache row re-created afterwards.
+          const ok = await pool.withLock(id, async () => {
+            const e = pool.get(id)
+            if (!e || store.get(id)?.state !== 'active' || !pool.hasUser(id, downloadUser(id))) return false
+            cache.touch(id, e.torrent.dir, await diskUsage(e.torrent.dir))
+            return true
+          })
+          if (ok) {
+            this.measuredAt.set(id, now)
+            measured = true
+          }
         }
       }
       for (const id of this.measuredAt.keys()) if (store.get(id)?.state !== 'active') this.measuredAt.delete(id)
@@ -382,16 +401,19 @@ export class DownloadQueue {
   private info(r: DownloadRow): DownloadInfo {
     const e = this.deps.pool.get(r.torrentId)
     const s = e?.torrent.stats()
+    // Held by a viewer's memory window: its stats are the viewer's, not this download's.
+    const waiting = r.state === 'active' && e?.torrent.mode === 'rolling'
     const progress = r.state === 'active' ? (this.liveProgress(r.torrentId) ?? r.progress) : r.progress
-    const downloadSpeed = s?.downloadSpeed ?? 0
+    const downloadSpeed = waiting ? 0 : (s?.downloadSpeed ?? 0)
     const retry = r.state === 'active' ? this.retries.get(r.torrentId) : undefined
     return {
       ...r,
       progress,
       downloadSpeed,
-      uploadSpeed: s?.uploadSpeed ?? 0,
+      uploadSpeed: waiting ? 0 : (s?.uploadSpeed ?? 0),
       peers: s?.peers ?? 0,
-      etaSec: r.state === 'active' && downloadSpeed > 0 && progress < 1 ? ((1 - progress) * r.sizeBytes) / downloadSpeed : null,
+      waiting,
+      etaSec: r.state === 'active' && !waiting && downloadSpeed > 0 && progress < 1 ? ((1 - progress) * r.sizeBytes) / downloadSpeed : null,
       lastError: retry?.lastError ?? null,
       retryAt: retry?.retryAt ?? null,
     }
@@ -414,7 +436,11 @@ export class DownloadQueue {
         const row = this.deps.store.get(torrentId)
         const message = errText(err instanceof Error ? err.message : err)
         if (row?.state === 'active') {
-          if (isPermanentFailure(err)) {
+          if (err instanceof NcoreAuthError) {
+            this.authBlocked = true
+            this.retries.delete(torrentId)
+            this.deps.store.update(torrentId, { state: 'error', error: 'nCore login failed — check Settings' })
+          } else if (isPermanentFailure(err)) {
             this.retries.delete(torrentId)
             this.deps.store.update(torrentId, { state: 'error', error: message })
             this.pump()
