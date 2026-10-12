@@ -18,7 +18,7 @@ export interface TorrentsPayload {
 }
 
 export interface TorrentsDeps {
-  manager: Pick<PlaybackManager, 'activeTorrent' | 'removeCached'>
+  manager: Pick<PlaybackManager, 'activeTorrent' | 'removeCached' | 'activeDiskUsage'>
   cache: Pick<CacheIndex, 'all'>
   getSettings: () => { cacheLimitGb: number }
   tmdb: Pick<TmdbClient, 'details'>
@@ -39,6 +39,10 @@ export function registerTorrentRoutes(app: FastifyInstance, deps: TorrentsDeps):
   app.get('/api/torrents', async (): Promise<TorrentsPayload> => {
     const active = manager.activeTorrent()
     const entries = cache.all()
+    // The active torrent's `cache_entries.bytes` row is only written on end(); while it's
+    // playing, use its live on-disk usage instead so the row and the total don't show 0/stale.
+    const liveUsage = active ? await manager.activeDiskUsage() : null
+    const bytesFor = (e: CacheEntry): number => (liveUsage && e.torrentId === liveUsage.torrentId ? liveUsage.bytes : e.bytes)
 
     const [activeTitle, cached] = await Promise.all([
       active ? titleFor(active.tmdbId) : Promise.resolve(null),
@@ -47,7 +51,7 @@ export function registerTorrentRoutes(app: FastifyInstance, deps: TorrentsDeps):
           .sort((a, b) => b.lastAccess - a.lastAccess)
           .map(async (e): Promise<CachedTorrent> => ({
             torrentId: e.torrentId,
-            bytes: e.bytes,
+            bytes: bytesFor(e),
             lastAccess: e.lastAccess,
             name: e.name,
             tmdbId: e.tmdbId,
@@ -64,7 +68,7 @@ export function registerTorrentRoutes(app: FastifyInstance, deps: TorrentsDeps):
     return {
       active: active ? { ...active, title: activeTitle } : null,
       cached,
-      cache: { usedBytes: entries.reduce((sum, e) => sum + e.bytes, 0), limitBytes: getSettings().cacheLimitGb * GB },
+      cache: { usedBytes: entries.reduce((sum, e) => sum + bytesFor(e), 0), limitBytes: getSettings().cacheLimitGb * GB },
     }
   })
 

@@ -93,7 +93,7 @@ export function Torrents() {
               <tr>
                 <th>Title</th>
                 <th>Release</th>
-                <th>Size</th>
+                <th>On-disk size</th>
                 <th>Lifetime ↓</th>
                 <th>Lifetime ↑</th>
                 <th>Ratio</th>
@@ -106,7 +106,7 @@ export function Torrents() {
                 <tr key={c.torrentId} className={c.active ? 'is-active' : ''}>
                   <td>{c.title ?? `Torrent ${c.torrentId}`}</td>
                   <td className="muted torrents__table-release">{c.name ?? '—'}</td>
-                  <td>{formatBytes(c.sizeBytes)}</td>
+                  <td>{formatBytes(c.bytes)}</td>
                   <td>{formatBytes(c.downloadedBytes)}</td>
                   <td>{formatBytes(c.uploadedBytes)}</td>
                   <td>{c.ratio.toFixed(2)}</td>

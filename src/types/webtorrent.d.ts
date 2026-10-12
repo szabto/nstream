@@ -26,6 +26,8 @@ declare module 'webtorrent' {
     progress: number
     downloaded: number
     uploaded: number
+    /** Bytes actually received over the wire this session (unlike `downloaded`, not inflated by disk-verified pre-existing data on reopen). */
+    received: number
     bitfield: { get(i: number): boolean }
     torrentFile: Buffer
     ready: boolean

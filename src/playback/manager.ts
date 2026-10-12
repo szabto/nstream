@@ -134,8 +134,15 @@ export class PlaybackManager {
   // `this.active` before either has assigned it — that would orphan the loser's opened torrent
   // and HLS session. Serialize: each call runs its body only once the previous one has settled
   // (success or failure), and a rejection never breaks the chain for the next caller.
+  // removeCached() shares this queue too: without it, a removeCached() for a torrent that's
+  // mid-start() (engine.open() resolved but `this.active` not assigned yet) could delete the
+  // directory a start() is about to hand out.
   start(req: StartRequest): Promise<SessionInfo> {
-    const result = this.startQueue.then(() => this.startInner(req))
+    return this.enqueue(() => this.startInner(req))
+  }
+
+  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    const result = this.startQueue.then(fn)
     this.startQueue = result.then(
       () => undefined,
       () => undefined,
@@ -260,7 +267,10 @@ export class PlaybackManager {
     const stats = a.torrent.stats()
     await this.deps.engine.close(a.torrentId)
     this.deps.cache.touch(a.torrentId, a.torrent.dir, await diskUsage(a.torrent.dir))
-    this.deps.cache.addTransfer(a.torrentId, stats.downloaded, stats.uploaded)
+    // `stats.downloaded` is disk-verified data (inflated to the full file size on a reopen with
+    // nothing re-fetched); `received` is actual wire bytes this session, which is what must be
+    // added to the lifetime total to avoid double-counting across close/reopen cycles.
+    this.deps.cache.addTransfer(a.torrentId, stats.received, stats.uploaded)
     await this.deps.cache.evict(this.deps.getSettings().cacheLimitGb * GB, this.activeTorrentIds())
   }
 
@@ -271,7 +281,8 @@ export class PlaybackManager {
     const t = a.torrent.stats()
     const h = a.hls?.status()
     const entry = this.deps.cache.all().find((e) => e.torrentId === a.torrentId)
-    const lifetimeDownloaded = (entry?.downloadedBytes ?? 0) + t.downloaded
+    // See end(): lifetime accounting uses wire-level `received`, not disk-verified `downloaded`.
+    const lifetimeDownloaded = (entry?.downloadedBytes ?? 0) + t.received
     const lifetimeUploaded = (entry?.uploadedBytes ?? 0) + t.uploaded
     return {
       sessionId: a.id,
@@ -295,10 +306,25 @@ export class PlaybackManager {
     }
   }
 
-  /** Deletes a non-active cached torrent. The active torrent can't be removed (VIP, no hit-and-run). */
-  async removeCached(torrentId: string): Promise<'removed' | 'active' | 'not_found'> {
-    if (this.active?.torrentId === torrentId) return 'active'
-    return (await this.deps.cache.remove(torrentId)) ? 'removed' : 'not_found'
+  /**
+   * Live on-disk usage for the active torrent (its `cache_entries.bytes` row is only refreshed on
+   * end(), so it reads 0 the whole time a torrent is playing). Must not refresh the idle timer.
+   */
+  async activeDiskUsage(): Promise<{ torrentId: string; bytes: number } | null> {
+    const a = this.active
+    if (!a) return null
+    return { torrentId: a.torrentId, bytes: await diskUsage(a.torrent.dir) }
+  }
+
+  /**
+   * Deletes a non-active cached torrent. The active torrent can't be removed (VIP, no hit-and-run).
+   * Shares the start() queue — see the comment on start() for why.
+   */
+  removeCached(torrentId: string): Promise<'removed' | 'active' | 'not_found'> {
+    return this.enqueue(async () => {
+      if (this.active?.torrentId === torrentId) return 'active'
+      return (await this.deps.cache.remove(torrentId)) ? 'removed' : 'not_found'
+    })
   }
 
   async sweepIdle(): Promise<void> {

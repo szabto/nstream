@@ -112,6 +112,23 @@ describe('TorrentEngine with a local seeder', () => {
     await engine.close('tid-1')
     expect(fs.existsSync(path.join(root, 'data', 'tid-1'))).toBe(true)
   }, 30_000)
+
+  it('received (wire bytes) resets on reopen while downloaded (disk-verified) reflects what is already on disk', async () => {
+    const t1 = await engine.open(seeded.torrentFile, 'tid-full')
+    t1.addPeer(await seederAddr())
+    const full = await collect(t1.video.createReadStream({ start: 0, end: movie.length - 1 }))
+    expect(full.equals(movie)).toBe(true)
+    expect(t1.stats().downloaded).toBeGreaterThanOrEqual(movie.length)
+    await engine.close('tid-full')
+
+    // Reopen the same key: the data is already on disk, so WebTorrent verifies it from the
+    // store (no peer needed) and `downloaded` reflects it immediately — but `received` (actual
+    // bytes that came over the wire *this session*) must stay at/near zero.
+    const t2 = await engine.open(seeded.torrentFile, 'tid-full')
+    const stats = t2.stats()
+    expect(stats.downloaded).toBeGreaterThanOrEqual(movie.length * 0.9)
+    expect(stats.received).toBeLessThan(movie.length * 0.1)
+  }, 30_000)
 })
 
 describe('TorrentEngine rejects a torrent with no playable video', () => {

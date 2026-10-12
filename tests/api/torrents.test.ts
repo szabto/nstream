@@ -64,10 +64,18 @@ function fakeDetails(id: number, title: string): MovieDetails {
   }
 }
 
-function setup(opts: { active?: ActiveTorrent | null; cached?: CacheEntry[]; removeResult?: 'removed' | 'active' | 'not_found' } = {}) {
+function setup(
+  opts: {
+    active?: ActiveTorrent | null
+    cached?: CacheEntry[]
+    removeResult?: 'removed' | 'active' | 'not_found'
+    activeDiskUsage?: { torrentId: string; bytes: number } | null
+  } = {},
+) {
   const manager: TorrentsDeps['manager'] = {
     activeTorrent: vi.fn(() => opts.active ?? null),
     removeCached: vi.fn(async () => opts.removeResult ?? 'removed'),
+    activeDiskUsage: vi.fn(async () => opts.activeDiskUsage ?? (opts.active ? { torrentId: opts.active.torrentId, bytes: 0 } : null)),
   }
   const cache: TorrentsDeps['cache'] = { all: vi.fn(() => opts.cached ?? []) }
   const tmdb: TorrentsDeps['tmdb'] = {
@@ -124,6 +132,21 @@ describe('torrents API', () => {
     const { app } = setup({ cached })
     const body = (await app.inject('/api/torrents')).json()
     expect(body.cache).toEqual({ usedBytes: 3000, limitBytes: 100 * 1024 ** 3 })
+  })
+
+  it('GET /api/torrents: uses live disk usage for the active torrent row and in usedBytes, not the stale cache_entries.bytes', async () => {
+    const active = activeTorrent({ torrentId: '42' })
+    const cached = [
+      cacheEntry({ torrentId: '42', bytes: 0, lastAccess: 200 }), // stale: end() hasn't run yet, DB row still shows 0
+      cacheEntry({ torrentId: '7', bytes: 2000, lastAccess: 50 }),
+    ]
+    const { app } = setup({ active, cached, activeDiskUsage: { torrentId: '42', bytes: 5000 } })
+    const body = (await app.inject('/api/torrents')).json()
+    const row42 = body.cached.find((c: { torrentId: string }) => c.torrentId === '42')
+    expect(row42.bytes).toBe(5000)
+    const row7 = body.cached.find((c: { torrentId: string }) => c.torrentId === '7')
+    expect(row7.bytes).toBe(2000)
+    expect(body.cache.usedBytes).toBe(5000 + 2000)
   })
 
   it('DELETE /api/torrents/:id → ok, 409 when active, 404 when unknown', async () => {

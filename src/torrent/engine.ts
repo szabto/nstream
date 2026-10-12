@@ -16,6 +16,8 @@ export interface TorrentStats {
   progress: number
   downloaded: number
   uploaded: number
+  /** Wire bytes received this session only — use for lifetime/transfer accounting, not `downloaded` (see below). */
+  received: number
   /** Exactly 100 buckets; each is the fraction (0..1) of the video file's pieces present in that bucket. */
   pieceMap: number[]
 }
@@ -166,6 +168,7 @@ export class TorrentEngine {
         progress: video.progress,
         downloaded: t.downloaded,
         uploaded: t.uploaded,
+        received: t.received,
         pieceMap: computePieceMap((i) => t.bitfield.get(i), first, last),
       }),
       addPeer: (addr) => {

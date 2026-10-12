@@ -37,7 +37,7 @@ function fakeTorrent(key: string, dir: string): OpenedTorrent {
     video: { name: 'movie.mkv', length: 100, createReadStream: () => Readable.from([Buffer.alloc(1)]) },
     subtitles: [{ index: 1, name: 'movie.hun.srt' }],
     readFile: async () => Buffer.from('1\n00:00:01,000 --> 00:00:02,000\nSzia\n'),
-    stats: () => ({ peers: 3, downloadSpeed: 1000, uploadSpeed: 0, progress: 0.1, downloaded: 10, uploaded: 4, pieceMap: new Array(100).fill(0.5) }),
+    stats: () => ({ peers: 3, downloadSpeed: 1000, uploadSpeed: 0, progress: 0.1, downloaded: 10, uploaded: 4, received: 6, pieceMap: new Array(100).fill(0.5) }),
     addPeer: () => {},
   }
 }
@@ -85,7 +85,7 @@ function setup() {
     idleMs: 1000,
     now: () => now,
   })
-  return { mgr, engine, probe, sessions, progress, cache, advance: (ms: number) => { now += ms } }
+  return { mgr, engine, probe, sessions, progress, cache, root, advance: (ms: number) => { now += ms } }
 }
 
 describe('PlaybackManager', () => {
@@ -231,19 +231,37 @@ describe('PlaybackManager', () => {
       progress: 0.1,
       downloaded: 10,
       uploaded: 4,
-      lifetimeDownloaded: 60,
+      lifetimeDownloaded: 56,
       lifetimeUploaded: 9,
       encoding: true,
       paused: false,
       segmentsDone: 4,
     })
     expect(at!.pieceMap).toHaveLength(100)
-    expect(at!.ratio).toBeCloseTo(9 / 60)
+    expect(at!.ratio).toBeCloseTo(9 / 56)
 
     // Querying activeTorrent() must not refresh the idle timer.
     advance(1500)
     await mgr.sweepIdle()
     expect(mgr.activeTorrent()).toBeNull()
+  })
+
+  it('activeDiskUsage(): live on-disk bytes for the active torrent; null when nothing is active; does not touch lastSeen', async () => {
+    const { mgr, root, advance } = setup()
+    expect(await mgr.activeDiskUsage()).toBeNull()
+    const s = await mgr.start({ tmdbId: 1, torrentId: '42' })
+    fs.writeFileSync(path.join(root, 't', '42', 'data.bin'), Buffer.alloc(8192, 1))
+
+    advance(900) // just under idleMs (1000) since start
+    const usage = await mgr.activeDiskUsage()
+    expect(usage).toMatchObject({ torrentId: '42' })
+    expect(usage!.bytes).toBeGreaterThanOrEqual(8192)
+
+    // 1100ms have now passed since start (> idleMs): if activeDiskUsage() had refreshed
+    // lastSeen at the 900ms mark, the session would still look fresh (only 200ms old) here.
+    advance(200)
+    await mgr.sweepIdle()
+    expect(() => mgr.file(s.sessionId)).toThrow(NotFoundError)
   })
 
   it('removeCached(): "active" for the live torrent, "removed"/"not_found" otherwise', async () => {
@@ -257,10 +275,35 @@ describe('PlaybackManager', () => {
     expect(await mgr.removeCached('nope')).toBe('not_found')
   })
 
-  it('end(): accumulates session transfer totals onto the cache entry before evicting', async () => {
+  it('removeCached() is serialized with start(): a start-in-flight for the same torrent beats a concurrent removeCached', async () => {
+    const { mgr, cache } = setup()
+    const startPromise = mgr.start({ tmdbId: 603, torrentId: '42' })
+    // Called before startPromise is awaited — must not race engine.open/this.active assignment.
+    const result = await mgr.removeCached('42')
+    expect(result).toBe('active')
+    await startPromise
+    const row = cache.all().find((e) => e.torrentId === '42')
+    expect(row).toBeDefined()
+    expect(fs.existsSync(row!.path)).toBe(true)
+  })
+
+  it('end(): accumulates session wire bytes (received), not the disk-verified downloaded total, onto the cache entry', async () => {
     const { mgr, cache } = setup()
     const s = await mgr.start({ tmdbId: 1, torrentId: '42' })
     await mgr.end(s.sessionId)
-    expect(cache.all()[0]).toMatchObject({ downloadedBytes: 10, uploadedBytes: 4 })
+    expect(cache.all()[0]).toMatchObject({ downloadedBytes: 6, uploadedBytes: 4 })
+  })
+
+  it('end(): reopening the same torrent must not compound the lifetime total via `downloaded` (fake stats keep `downloaded` fixed at 10 but `received` accumulates correctly across two sessions)', async () => {
+    const { mgr, cache } = setup()
+    const s1 = await mgr.start({ tmdbId: 1, torrentId: '42' })
+    await mgr.end(s1.sessionId)
+    expect(cache.all()[0]).toMatchObject({ downloadedBytes: 6, uploadedBytes: 4 })
+
+    // Reopening the same torrent: a naive implementation using `stats.downloaded` (disk-verified,
+    // always 10 for this fake, as it would be for a fully-cached real torrent) would double it to 20.
+    const s2 = await mgr.start({ tmdbId: 1, torrentId: '42' })
+    await mgr.end(s2.sessionId)
+    expect(cache.all()[0]).toMatchObject({ downloadedBytes: 12, uploadedBytes: 8 })
   })
 })
