@@ -6,7 +6,8 @@ import { openDb } from '../../src/db/index.ts'
 import { CacheIndex, chooseEvictions, diskUsage } from '../../src/playback/cacheIndex.ts'
 
 describe('chooseEvictions', () => {
-  const e = (torrentId: string, bytes: number, lastAccess: number) => ({ torrentId, path: `/x/${torrentId}`, bytes, lastAccess })
+  const e = (torrentId: string, bytes: number, lastAccess: number) =>
+    ({ torrentId, path: `/x/${torrentId}`, bytes, lastAccess, name: null, tmdbId: null, sizeBytes: 0, downloadedBytes: 0, uploadedBytes: 0 })
   it('evicts least recently used until under the limit, skipping active', () => {
     const entries = [e('a', 40, 1), e('b', 40, 2), e('c', 40, 3)]
     expect(chooseEvictions(entries, 100, new Set()).map((x) => x.torrentId)).toEqual(['a'])
@@ -31,6 +32,34 @@ describe('CacheIndex', () => {
     expect(fs.existsSync(path.join(root, 'a'))).toBe(false)
     expect(await idx.clear(new Set(['b']))).toEqual([])
     expect(await idx.clear(new Set())).toEqual(['b'])
+    expect(idx.all()).toEqual([])
+  })
+
+  it('touch() stores meta and keeps existing meta when a later touch omits it', () => {
+    const idx = new CacheIndex(openDb(':memory:'), () => 1)
+    idx.touch('a', '/x/a', 0, { name: 'Movie.2020.1080p', tmdbId: 603, sizeBytes: 9_000_000_000 })
+    expect(idx.all()[0]).toMatchObject({ torrentId: 'a', name: 'Movie.2020.1080p', tmdbId: 603, sizeBytes: 9_000_000_000, downloadedBytes: 0, uploadedBytes: 0 })
+    idx.touch('a', '/x/a', 123)
+    expect(idx.all()[0]).toMatchObject({ bytes: 123, name: 'Movie.2020.1080p', tmdbId: 603, sizeBytes: 9_000_000_000 })
+  })
+
+  it('addTransfer accumulates lifetime download/upload totals', () => {
+    const idx = new CacheIndex(openDb(':memory:'), () => 1)
+    idx.touch('a', '/x/a', 0, { sizeBytes: 100 })
+    idx.addTransfer('a', 10, 2)
+    idx.addTransfer('a', 5, 1)
+    expect(idx.all()[0]).toMatchObject({ downloadedBytes: 15, uploadedBytes: 3 })
+  })
+
+  it('remove() deletes the dir and row, returning false for unknown ids', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ns-cache-remove-'))
+    const idx = new CacheIndex(openDb(':memory:'), () => 1)
+    fs.mkdirSync(path.join(root, 'a'))
+    fs.writeFileSync(path.join(root, 'a', 'f'), 'x')
+    idx.touch('a', path.join(root, 'a'), 1)
+    expect(await idx.remove('nope')).toBe(false)
+    expect(await idx.remove('a')).toBe(true)
+    expect(fs.existsSync(path.join(root, 'a'))).toBe(false)
     expect(idx.all()).toEqual([])
   })
 })

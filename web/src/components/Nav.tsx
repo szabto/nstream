@@ -17,6 +17,7 @@ export function Nav() {
       <nav className="nav__links">
         <NavLink to="/" end>Home</NavLink>
         <NavLink to="/search">Search</NavLink>
+        <NavLink to="/torrents">Torrents</NavLink>
       </nav>
       <div className="nav__right">
         <label className="toggle" title="Only show titles with a seeded nCore release (titles you've opened)">

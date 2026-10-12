@@ -8,6 +8,7 @@ import { Player } from './pages/Player.tsx'
 import { Search } from './pages/Search.tsx'
 import { Settings } from './pages/Settings.tsx'
 import { Setup } from './pages/Setup.tsx'
+import { Torrents } from './pages/Torrents.tsx'
 
 function MovieRoute() {
   const { id } = useParams()
@@ -42,6 +43,7 @@ export function App() {
       <Routes>
         <Route path="/setup" element={<Setup onDone={() => { setConfigured(true); navigate('/') }} />} />
         <Route path="/settings" element={<Settings />} />
+        <Route path="/torrents" element={<Torrents />} />
         <Route path="/" element={<Home />} />
         <Route path="/search" element={<Search />} />
         <Route path="/movie/:id" element={<MovieRoute />} />

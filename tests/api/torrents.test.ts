@@ -1,0 +1,146 @@
+import { describe, it, expect, vi } from 'vitest'
+import Fastify from 'fastify'
+import { registerTorrentRoutes } from '../../src/api/torrents.ts'
+import type { TorrentsDeps } from '../../src/api/torrents.ts'
+import type { ActiveTorrent } from '../../src/playback/manager.ts'
+import type { CacheEntry } from '../../src/playback/cacheIndex.ts'
+import type { MovieDetails } from '../../src/tmdb/client.ts'
+
+function activeTorrent(overrides: Partial<ActiveTorrent> = {}): ActiveTorrent {
+  return {
+    sessionId: 's1',
+    torrentId: '42',
+    tmdbId: 603,
+    name: 'Movie.2020.1080p',
+    sizeBytes: 9_000_000_000,
+    peers: 3,
+    downloadSpeed: 1000,
+    uploadSpeed: 200,
+    progress: 0.4,
+    downloaded: 400,
+    uploaded: 40,
+    pieceMap: new Array(100).fill(0.4),
+    lifetimeDownloaded: 400,
+    lifetimeUploaded: 40,
+    ratio: 0.1,
+    encoding: true,
+    paused: false,
+    segmentsDone: 10,
+    ...overrides,
+  }
+}
+
+function cacheEntry(overrides: Partial<CacheEntry> = {}): CacheEntry {
+  return {
+    torrentId: '7',
+    path: '/secret/data/torrents/7',
+    bytes: 5000,
+    lastAccess: 100,
+    name: 'Other.Movie.720p',
+    tmdbId: 11,
+    sizeBytes: 5000,
+    downloadedBytes: 1000,
+    uploadedBytes: 250,
+    ...overrides,
+  }
+}
+
+function fakeDetails(id: number, title: string): MovieDetails {
+  return {
+    id,
+    title,
+    originalTitle: title,
+    year: null,
+    overview: '',
+    posterPath: null,
+    backdropPath: null,
+    rating: 0,
+    genreIds: [],
+    imdbId: null,
+    runtime: null,
+    genres: [],
+    cast: [],
+    trailerKey: null,
+  }
+}
+
+function setup(opts: { active?: ActiveTorrent | null; cached?: CacheEntry[]; removeResult?: 'removed' | 'active' | 'not_found' } = {}) {
+  const manager: TorrentsDeps['manager'] = {
+    activeTorrent: vi.fn(() => opts.active ?? null),
+    removeCached: vi.fn(async () => opts.removeResult ?? 'removed'),
+  }
+  const cache: TorrentsDeps['cache'] = { all: vi.fn(() => opts.cached ?? []) }
+  const tmdb: TorrentsDeps['tmdb'] = {
+    details: vi.fn(async (id: number) => {
+      if (id === 999) throw new Error('tmdb down')
+      return fakeDetails(id, `Title ${id}`)
+    }),
+  }
+  const getSettings: TorrentsDeps['getSettings'] = () => ({ cacheLimitGb: 100 })
+  const app = Fastify()
+  registerTorrentRoutes(app, { manager, cache, getSettings, tmdb })
+  return { app, manager, cache, tmdb }
+}
+
+describe('torrents API', () => {
+  it('GET /api/torrents: empty state', async () => {
+    const { app } = setup()
+    const body = (await app.inject('/api/torrents')).json()
+    expect(body).toEqual({ active: null, cached: [], cache: { usedBytes: 0, limitBytes: 100 * 1024 ** 3 } })
+  })
+
+  it('GET /api/torrents: active + cached shape, ratio math, title lookup, sorted by lastAccess desc, path never leaked', async () => {
+    const active = activeTorrent()
+    const cached = [
+      cacheEntry({ torrentId: '7', tmdbId: 11, downloadedBytes: 1000, uploadedBytes: 250, lastAccess: 50 }),
+      cacheEntry({ torrentId: '42', tmdbId: 603, downloadedBytes: 400, uploadedBytes: 40, lastAccess: 200 }),
+    ]
+    const { app } = setup({ active, cached })
+    const body = (await app.inject('/api/torrents')).json()
+
+    expect(body.active).toMatchObject({ torrentId: '42', tmdbId: 603, title: 'Title 603' })
+    expect(Object.prototype.hasOwnProperty.call(body.active, 'path')).toBe(false)
+
+    expect(body.cached.map((c: { torrentId: string }) => c.torrentId)).toEqual(['42', '7'])
+    const row7 = body.cached.find((c: { torrentId: string }) => c.torrentId === '7')
+    expect(row7.ratio).toBeCloseTo(0.25)
+    expect(row7.title).toBe('Title 11')
+    expect(row7.active).toBe(false)
+    expect(Object.prototype.hasOwnProperty.call(row7, 'path')).toBe(false)
+    const row42 = body.cached.find((c: { torrentId: string }) => c.torrentId === '42')
+    expect(row42.active).toBe(true)
+  })
+
+  it('GET /api/torrents: title falls back to null on tmdb failure or a null tmdbId', async () => {
+    const cached = [cacheEntry({ torrentId: 'a', tmdbId: 999 }), cacheEntry({ torrentId: 'b', tmdbId: null })]
+    const { app } = setup({ cached })
+    const body = (await app.inject('/api/torrents')).json()
+    expect(body.cached.find((c: { torrentId: string }) => c.torrentId === 'a').title).toBeNull()
+    expect(body.cached.find((c: { torrentId: string }) => c.torrentId === 'b').title).toBeNull()
+  })
+
+  it('GET /api/torrents: usedBytes sums cache bytes, limitBytes from settings', async () => {
+    const cached = [cacheEntry({ torrentId: 'a', bytes: 1000 }), cacheEntry({ torrentId: 'b', bytes: 2000 })]
+    const { app } = setup({ cached })
+    const body = (await app.inject('/api/torrents')).json()
+    expect(body.cache).toEqual({ usedBytes: 3000, limitBytes: 100 * 1024 ** 3 })
+  })
+
+  it('DELETE /api/torrents/:id → ok, 409 when active, 404 when unknown', async () => {
+    const { app: okApp, manager: okManager } = setup({ removeResult: 'removed' })
+    const ok = await okApp.inject({ method: 'DELETE', url: '/api/torrents/42' })
+    expect(ok.statusCode).toBe(200)
+    expect(ok.json()).toEqual({ ok: true })
+    expect(okManager.removeCached).toHaveBeenCalledWith('42')
+
+    const { app: activeApp } = setup({ removeResult: 'active' })
+    const activeRes = await activeApp.inject({ method: 'DELETE', url: '/api/torrents/42' })
+    expect(activeRes.statusCode).toBe(409)
+    expect(activeRes.json()).toEqual({ error: 'active' })
+
+    const { app: missingApp } = setup({ removeResult: 'not_found' })
+    const missingRes = await missingApp.inject({ method: 'DELETE', url: '/api/torrents/zzz' })
+    expect(missingRes.statusCode).toBe(404)
+    expect(missingRes.json()).toEqual({ error: 'not_found' })
+  })
+})

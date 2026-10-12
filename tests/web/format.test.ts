@@ -1,5 +1,5 @@
 import { it, expect } from 'vitest'
-import { formatBytes, formatClock, formatRuntime, formatSpeed, tmdbImage } from '../../web/src/format.ts'
+import { formatBytes, formatClock, formatRelative, formatRuntime, formatSpeed, tmdbImage } from '../../web/src/format.ts'
 
 it('formats clock time', () => {
   expect(formatClock(0)).toBe('0:00')
@@ -21,4 +21,13 @@ it('formats runtime, bytes, speed', () => {
 it('builds TMDB image URLs', () => {
   expect(tmdbImage('/p.jpg', 'w342')).toBe('https://image.tmdb.org/t/p/w342/p.jpg')
   expect(tmdbImage(null, 'w342')).toBeNull()
+})
+
+it('formats a timestamp relative to now', () => {
+  const now = Date.UTC(2026, 0, 2, 12, 0, 0)
+  expect(formatRelative(now, now)).toBe('just now')
+  expect(formatRelative(now - 30_000, now)).toBe('just now')
+  expect(formatRelative(now - 5 * 60_000, now)).toBe('5m ago')
+  expect(formatRelative(now - 3 * 3600_000, now)).toBe('3h ago')
+  expect(formatRelative(now - 2 * 24 * 3600_000, now)).toBe('2d ago')
 })

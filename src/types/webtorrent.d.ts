@@ -25,6 +25,8 @@ declare module 'webtorrent' {
     uploadSpeed: number
     progress: number
     downloaded: number
+    uploaded: number
+    bitfield: { get(i: number): boolean }
     torrentFile: Buffer
     ready: boolean
     select(from: number, to: number, priority?: number): void

@@ -15,6 +15,9 @@ export interface TorrentStats {
   uploadSpeed: number
   progress: number
   downloaded: number
+  uploaded: number
+  /** Exactly 100 buckets; each is the fraction (0..1) of the video file's pieces present in that bucket. */
+  pieceMap: number[]
 }
 
 export interface StreamableFile {
@@ -56,6 +59,23 @@ export function pickVideoFile(files: TorrentFileEntry[]): number {
 
 export function subtitleFileIndexes(files: TorrentFileEntry[]): number[] {
   return files.flatMap((f, i) => (SUB_EXT.test(f.name) ? [i] : []))
+}
+
+const PIECE_MAP_BUCKETS = 100
+
+/** Buckets the inclusive piece range [first, last] into exactly `buckets` fractions (0..1) of pieces present. */
+export function computePieceMap(has: (pieceIndex: number) => boolean, first: number, last: number, buckets: number = PIECE_MAP_BUCKETS): number[] {
+  const total = last - first + 1
+  const out = new Array<number>(buckets).fill(0)
+  for (let b = 0; b < buckets; b++) {
+    const bStart = first + Math.floor((b * total) / buckets)
+    const bEnd = first + Math.floor(((b + 1) * total) / buckets) - 1
+    if (bEnd < bStart) continue
+    let have = 0
+    for (let i = bStart; i <= bEnd; i++) if (has(i)) have++
+    out[b] = have / (bEnd - bStart + 1)
+  }
+  return out
 }
 
 export class TorrentEngine {
@@ -145,6 +165,8 @@ export class TorrentEngine {
         uploadSpeed: t.uploadSpeed,
         progress: video.progress,
         downloaded: t.downloaded,
+        uploaded: t.uploaded,
+        pieceMap: computePieceMap((i) => t.bitfield.get(i), first, last),
       }),
       addPeer: (addr) => {
         t.addPeer(addr)

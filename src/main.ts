@@ -57,6 +57,7 @@ const app = buildApp({
   browse: { tmdb, progress, history, db, getLang: () => settings.get().lang },
   movies: { tmdb, releases, progress, db, getPrefs },
   playback: { manager },
+  torrents: { manager, cache, getSettings: () => settings.get(), tmdb },
 })
 
 setInterval(() => {

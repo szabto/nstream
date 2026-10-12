@@ -7,6 +7,17 @@ export interface CacheEntry {
   path: string
   bytes: number
   lastAccess: number
+  name: string | null
+  tmdbId: number | null
+  sizeBytes: number
+  downloadedBytes: number
+  uploadedBytes: number
+}
+
+export interface CacheEntryMeta {
+  name?: string
+  tmdbId?: number
+  sizeBytes?: number
 }
 
 export function chooseEvictions(entries: CacheEntry[], limitBytes: number, active: Set<string>): CacheEntry[] {
@@ -47,38 +58,93 @@ export class CacheIndex {
     this.now = now
   }
 
-  touch(torrentId: string, dir: string, bytes: number): void {
+  /** Keeps existing name/tmdbId/sizeBytes when `meta` (or a field of it) is omitted. */
+  touch(torrentId: string, dir: string, bytes: number, meta?: CacheEntryMeta): void {
+    const now = this.now()
+    const exists = this.db.prepare('SELECT 1 FROM cache_entries WHERE torrent_id = ?').get(torrentId)
+    if (exists) {
+      const sets = ['path = ?', 'bytes = ?', 'last_access = ?']
+      const params: unknown[] = [dir, bytes, now]
+      if (meta?.name !== undefined) {
+        sets.push('name = ?')
+        params.push(meta.name)
+      }
+      if (meta?.tmdbId !== undefined) {
+        sets.push('tmdb_id = ?')
+        params.push(meta.tmdbId)
+      }
+      if (meta?.sizeBytes !== undefined) {
+        sets.push('size_bytes = ?')
+        params.push(meta.sizeBytes)
+      }
+      params.push(torrentId)
+      this.db.prepare(`UPDATE cache_entries SET ${sets.join(', ')} WHERE torrent_id = ?`).run(...(params as never[]))
+      return
+    }
     this.db
       .prepare(
-        `INSERT INTO cache_entries (torrent_id, path, bytes, last_access) VALUES (?, ?, ?, ?)
-         ON CONFLICT(torrent_id) DO UPDATE SET path = excluded.path, bytes = excluded.bytes, last_access = excluded.last_access`,
+        `INSERT INTO cache_entries (torrent_id, path, bytes, last_access, name, tmdb_id, size_bytes, downloaded_bytes, uploaded_bytes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)`,
       )
-      .run(torrentId, dir, bytes, this.now())
+      .run(torrentId, dir, bytes, now, meta?.name ?? null, meta?.tmdbId ?? null, meta?.sizeBytes ?? 0)
+  }
+
+  /** Adds to the lifetime download/upload totals for a torrent (a no-op if the torrent is unknown). */
+  addTransfer(torrentId: string, downloaded: number, uploaded: number): void {
+    this.db
+      .prepare('UPDATE cache_entries SET downloaded_bytes = downloaded_bytes + ?, uploaded_bytes = uploaded_bytes + ? WHERE torrent_id = ?')
+      .run(downloaded, uploaded, torrentId)
   }
 
   all(): CacheEntry[] {
-    const rows = this.db.prepare('SELECT torrent_id, path, bytes, last_access FROM cache_entries ORDER BY last_access ASC').all() as unknown as {
+    const rows = this.db
+      .prepare('SELECT torrent_id, path, bytes, last_access, name, tmdb_id, size_bytes, downloaded_bytes, uploaded_bytes FROM cache_entries ORDER BY last_access ASC')
+      .all() as unknown as {
       torrent_id: string
       path: string
       bytes: number
       last_access: number
+      name: string | null
+      tmdb_id: number | null
+      size_bytes: number
+      downloaded_bytes: number
+      uploaded_bytes: number
     }[]
-    return rows.map((r) => ({ torrentId: r.torrent_id, path: r.path, bytes: r.bytes, lastAccess: r.last_access }))
+    return rows.map((r) => ({
+      torrentId: r.torrent_id,
+      path: r.path,
+      bytes: r.bytes,
+      lastAccess: r.last_access,
+      name: r.name,
+      tmdbId: r.tmdb_id,
+      sizeBytes: r.size_bytes,
+      downloadedBytes: r.downloaded_bytes,
+      uploadedBytes: r.uploaded_bytes,
+    }))
   }
 
   evict(limitBytes: number, active: Set<string>): Promise<string[]> {
-    return this.remove(chooseEvictions(this.all(), limitBytes, active))
+    return this.removeAll(chooseEvictions(this.all(), limitBytes, active))
   }
 
   clear(active: Set<string>): Promise<string[]> {
-    return this.remove(this.all().filter((e) => !active.has(e.torrentId)))
+    return this.removeAll(this.all().filter((e) => !active.has(e.torrentId)))
   }
 
-  private async remove(entries: CacheEntry[]): Promise<string[]> {
+  /** Removes one torrent's cache dir + row. Returns false if the torrent is not cached. */
+  async remove(torrentId: string): Promise<boolean> {
+    const row = this.db.prepare('SELECT path FROM cache_entries WHERE torrent_id = ?').get(torrentId) as { path: string } | undefined
+    if (!row) return false
+    await fs.promises.rm(row.path, { recursive: true, force: true })
+    this.db.prepare('DELETE FROM cache_entries WHERE torrent_id = ?').run(torrentId)
+    return true
+  }
+
+  private async removeAll(entries: CacheEntry[]): Promise<string[]> {
+    const removed: string[] = []
     for (const e of entries) {
-      await fs.promises.rm(e.path, { recursive: true, force: true })
-      this.db.prepare('DELETE FROM cache_entries WHERE torrent_id = ?').run(e.torrentId)
+      if (await this.remove(e.torrentId)) removed.push(e.torrentId)
     }
-    return entries.map((e) => e.torrentId)
+    return removed
   }
 }

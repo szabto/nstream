@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import WebTorrent from 'webtorrent'
 import type { WTTorrent } from 'webtorrent'
-import { TorrentEngine, pickVideoFile, subtitleFileIndexes } from '../../src/torrent/engine.ts'
+import { TorrentEngine, computePieceMap, pickVideoFile, subtitleFileIndexes } from '../../src/torrent/engine.ts'
 
 describe('pickVideoFile / subtitleFileIndexes', () => {
   const files = [
@@ -18,6 +18,29 @@ describe('pickVideoFile / subtitleFileIndexes', () => {
   it('picks the largest non-sample video', () => expect(pickVideoFile(files)).toBe(2))
   it('returns -1 without video', () => expect(pickVideoFile([files[0]])).toBe(-1))
   it('lists subtitle files', () => expect(subtitleFileIndexes(files)).toEqual([3]))
+})
+
+describe('computePieceMap', () => {
+  it('buckets a piece range into exactly 100 fractions in [0,1]', () => {
+    const have = new Set([0, 1, 2, 3, 4, 45, 46, 47, 48, 49, 95, 96, 97, 98, 99])
+    const map = computePieceMap((i) => have.has(i), 0, 99)
+    expect(map).toHaveLength(100)
+    for (const v of map) {
+      expect(v).toBeGreaterThanOrEqual(0)
+      expect(v).toBeLessThanOrEqual(1)
+    }
+    expect(map[0]).toBe(1)
+    expect(map[45]).toBe(1)
+    expect(map[50]).toBe(0)
+    expect(map[99]).toBe(1)
+  })
+
+  it('handles piece ranges smaller than the bucket count without NaN', () => {
+    const map = computePieceMap((i) => i === 1, 0, 2)
+    expect(map).toHaveLength(100)
+    expect(map.every((v) => Number.isFinite(v))).toBe(true)
+    expect(map.some((v) => v > 0)).toBe(true)
+  })
 })
 
 async function collect(stream: NodeJS.ReadableStream): Promise<Buffer> {
@@ -71,7 +94,15 @@ describe('TorrentEngine with a local seeder', () => {
 
     const srt = await t.readFile(t.subtitles[0].index)
     expect(srt.toString()).toContain('Szia')
-    expect(t.stats().peers).toBeGreaterThanOrEqual(1)
+    const stats = t.stats()
+    expect(stats.peers).toBeGreaterThanOrEqual(1)
+    expect(stats.pieceMap).toHaveLength(100)
+    for (const v of stats.pieceMap) {
+      expect(v).toBeGreaterThanOrEqual(0)
+      expect(v).toBeLessThanOrEqual(1)
+    }
+    expect(stats.pieceMap.some((v) => v > 0)).toBe(true)
+    expect(typeof stats.uploaded).toBe('number')
   }, 30_000)
 
   it('open() is idempotent for the same key and close() keeps data on disk', async () => {

@@ -11,6 +11,8 @@ import type { BrowseDeps } from './api/browse.ts'
 import { registerMovieRoutes } from './api/movies.ts'
 import type { MoviesDeps } from './api/movies.ts'
 import { registerSessionRoutes } from './api/sessions.ts'
+import { registerTorrentRoutes } from './api/torrents.ts'
+import type { TorrentsDeps } from './api/torrents.ts'
 import { NcoreAuthError, NotConfiguredError, NotFoundError, TmdbAuthError, TranscodeError } from './errors.ts'
 import { redact } from './log.ts'
 import type { PlaybackManager } from './playback/manager.ts'
@@ -21,6 +23,7 @@ export interface AppDeps {
   browse: BrowseDeps
   movies: MoviesDeps
   playback: { manager: PlaybackManager }
+  torrents: TorrentsDeps
 }
 
 export function registerStatic(app: FastifyInstance, dist: string): void {
@@ -51,6 +54,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   registerBrowseRoutes(app, deps.browse)
   registerMovieRoutes(app, deps.movies)
   registerSessionRoutes(app, deps.playback)
+  registerTorrentRoutes(app, deps.torrents)
   if (fs.existsSync(deps.config.webDist)) registerStatic(app, deps.config.webDist)
   return app
 }

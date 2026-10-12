@@ -11,7 +11,10 @@ import type { HlsLike } from '../../src/playback/manager.ts'
 import type { OpenedTorrent } from '../../src/torrent/engine.ts'
 import type { MediaInfo } from '../../src/transcode/probe.ts'
 import type { HlsSessionOptions } from '../../src/transcode/hlsSession.ts'
+import type { Release } from '../../src/ncore/types.ts'
 import { NotFoundError } from '../../src/errors.ts'
+
+const fakeRelease = (name: string): Release => ({ name } as unknown as Release)
 
 const info: MediaInfo = {
   duration: 6000,
@@ -34,7 +37,7 @@ function fakeTorrent(key: string, dir: string): OpenedTorrent {
     video: { name: 'movie.mkv', length: 100, createReadStream: () => Readable.from([Buffer.alloc(1)]) },
     subtitles: [{ index: 1, name: 'movie.hun.srt' }],
     readFile: async () => Buffer.from('1\n00:00:01,000 --> 00:00:02,000\nSzia\n'),
-    stats: () => ({ peers: 3, downloadSpeed: 1000, uploadSpeed: 0, progress: 0.1, downloaded: 10 }),
+    stats: () => ({ peers: 3, downloadSpeed: 1000, uploadSpeed: 0, progress: 0.1, downloaded: 10, uploaded: 4, pieceMap: new Array(100).fill(0.5) }),
     addPeer: () => {},
   }
 }
@@ -55,7 +58,10 @@ function setup() {
   const probe = vi.fn(async () => info)
   let now = 0
   const mgr = new PlaybackManager({
-    releases: { downloadUrl: (id: string) => (id === 'missing' ? null : `https://ncore.pro/torrents.php?action=download&id=${id}&key=0`), find: () => null },
+    releases: {
+      downloadUrl: (id: string) => (id === 'missing' ? null : `https://ncore.pro/torrents.php?action=download&id=${id}&key=0`),
+      find: (id: string) => ({ tmdbId: 603, release: fakeRelease(`Release.${id}`) }),
+    },
     ncore: { downloadTorrent: vi.fn(async () => Buffer.from('d4:infoe')) },
     engine,
     progress,
@@ -194,5 +200,67 @@ describe('PlaybackManager', () => {
     await expect(mgr.start({ tmdbId: 1, torrentId: '42' })).rejects.toThrow('ffprobe exploded')
     expect([...mgr.activeTorrentIds()]).toEqual([])
     expect(engine.close).toHaveBeenCalledWith('42')
+  })
+
+  it('start(): records cache meta (release name, tmdbId, size) via touch', async () => {
+    const { mgr, cache } = setup()
+    await mgr.start({ tmdbId: 603, torrentId: '42' })
+    expect(cache.all()[0]).toMatchObject({ torrentId: '42', name: 'Release.42', tmdbId: 603, sizeBytes: 100 })
+  })
+
+  it('activeTorrent(): null when nothing is active', () => {
+    const { mgr } = setup()
+    expect(mgr.activeTorrent()).toBeNull()
+  })
+
+  it('activeTorrent(): live + lifetime stats, without touching lastSeen', async () => {
+    const { mgr, cache, advance } = setup()
+    const s = await mgr.start({ tmdbId: 603, torrentId: '42' })
+    cache.addTransfer('42', 50, 5) // bytes carried over from an earlier session
+    advance(500)
+    const at = mgr.activeTorrent()
+    expect(at).toMatchObject({
+      sessionId: s.sessionId,
+      torrentId: '42',
+      tmdbId: 603,
+      name: 'Release.42',
+      sizeBytes: 100,
+      peers: 3,
+      downloadSpeed: 1000,
+      uploadSpeed: 0,
+      progress: 0.1,
+      downloaded: 10,
+      uploaded: 4,
+      lifetimeDownloaded: 60,
+      lifetimeUploaded: 9,
+      encoding: true,
+      paused: false,
+      segmentsDone: 4,
+    })
+    expect(at!.pieceMap).toHaveLength(100)
+    expect(at!.ratio).toBeCloseTo(9 / 60)
+
+    // Querying activeTorrent() must not refresh the idle timer.
+    advance(1500)
+    await mgr.sweepIdle()
+    expect(mgr.activeTorrent()).toBeNull()
+  })
+
+  it('removeCached(): "active" for the live torrent, "removed"/"not_found" otherwise', async () => {
+    const { mgr, cache } = setup()
+    const s = await mgr.start({ tmdbId: 603, torrentId: '42' })
+    expect(await mgr.removeCached('42')).toBe('active')
+    await mgr.end(s.sessionId)
+    expect(cache.all().map((e) => e.torrentId)).toContain('42')
+    expect(await mgr.removeCached('42')).toBe('removed')
+    expect(cache.all().map((e) => e.torrentId)).not.toContain('42')
+    expect(await mgr.removeCached('nope')).toBe('not_found')
+  })
+
+  it('end(): accumulates session transfer totals onto the cache entry before evicting', async () => {
+    const { mgr, cache } = setup()
+    const s = await mgr.start({ tmdbId: 1, torrentId: '42' })
+    await mgr.end(s.sessionId)
+    expect(cache.all()[0]).toMatchObject({ downloadedBytes: 10, uploadedBytes: 4 })
   })
 })

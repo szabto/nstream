@@ -48,6 +48,27 @@ export interface PlaybackStatus {
   lastError: string | null
 }
 
+export interface ActiveTorrent {
+  sessionId: string
+  torrentId: string
+  tmdbId: number
+  name: string | null
+  sizeBytes: number
+  peers: number
+  downloadSpeed: number
+  uploadSpeed: number
+  progress: number
+  downloaded: number
+  uploaded: number
+  pieceMap: number[]
+  lifetimeDownloaded: number
+  lifetimeUploaded: number
+  ratio: number
+  encoding: boolean
+  paused: boolean
+  segmentsDone: number
+}
+
 export type HlsLike = Pick<HlsSession, 'playlist' | 'prewarm' | 'getSegment' | 'subtitleVtt' | 'status' | 'stop'>
 
 export interface ManagerDeps {
@@ -171,7 +192,8 @@ export class PlaybackManager {
 
     const startAt = req.startAt ?? this.resumePosition(req.tmdbId, media.duration)
     entry.hls.prewarm(Math.floor(startAt / SEGMENT_SECONDS))
-    this.deps.cache.touch(req.torrentId, torrent.dir, 0)
+    const releaseName = this.deps.releases.find(req.torrentId)?.release.name
+    this.deps.cache.touch(req.torrentId, torrent.dir, 0, { name: releaseName, tmdbId: req.tmdbId, sizeBytes: torrent.video.length })
 
     return {
       sessionId: id,
@@ -235,9 +257,48 @@ export class PlaybackManager {
     if (!a || a.id !== sessionId) return
     this.active = null
     await a.hls?.stop()
+    const stats = a.torrent.stats()
     await this.deps.engine.close(a.torrentId)
     this.deps.cache.touch(a.torrentId, a.torrent.dir, await diskUsage(a.torrent.dir))
+    this.deps.cache.addTransfer(a.torrentId, stats.downloaded, stats.uploaded)
     await this.deps.cache.evict(this.deps.getSettings().cacheLimitGb * GB, this.activeTorrentIds())
+  }
+
+  /** Snapshot of the one live torrent for the status page. Must not refresh the idle timer. */
+  activeTorrent(): ActiveTorrent | null {
+    const a = this.active
+    if (!a) return null
+    const t = a.torrent.stats()
+    const h = a.hls?.status()
+    const entry = this.deps.cache.all().find((e) => e.torrentId === a.torrentId)
+    const lifetimeDownloaded = (entry?.downloadedBytes ?? 0) + t.downloaded
+    const lifetimeUploaded = (entry?.uploadedBytes ?? 0) + t.uploaded
+    return {
+      sessionId: a.id,
+      torrentId: a.torrentId,
+      tmdbId: a.tmdbId,
+      name: this.deps.releases.find(a.torrentId)?.release.name ?? null,
+      sizeBytes: a.torrent.video.length,
+      peers: t.peers,
+      downloadSpeed: t.downloadSpeed,
+      uploadSpeed: t.uploadSpeed,
+      progress: t.progress,
+      downloaded: t.downloaded,
+      uploaded: t.uploaded,
+      pieceMap: t.pieceMap,
+      lifetimeDownloaded,
+      lifetimeUploaded,
+      ratio: lifetimeUploaded / Math.max(lifetimeDownloaded, 1),
+      encoding: h?.encoding ?? false,
+      paused: h?.paused ?? false,
+      segmentsDone: h?.segmentsDone ?? 0,
+    }
+  }
+
+  /** Deletes a non-active cached torrent. The active torrent can't be removed (VIP, no hit-and-run). */
+  async removeCached(torrentId: string): Promise<'removed' | 'active' | 'not_found'> {
+    if (this.active?.torrentId === torrentId) return 'active'
+    return (await this.deps.cache.remove(torrentId)) ? 'removed' : 'not_found'
   }
 
   async sweepIdle(): Promise<void> {

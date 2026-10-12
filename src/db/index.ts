@@ -39,6 +39,13 @@ const MIGRATIONS: string[] = [
     last_access INTEGER NOT NULL
   );
   `,
+  `
+  ALTER TABLE cache_entries ADD COLUMN name TEXT;
+  ALTER TABLE cache_entries ADD COLUMN tmdb_id INTEGER;
+  ALTER TABLE cache_entries ADD COLUMN size_bytes INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE cache_entries ADD COLUMN downloaded_bytes INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE cache_entries ADD COLUMN uploaded_bytes INTEGER NOT NULL DEFAULT 0;
+  `,
 ]
 
 export function openDb(file: string): Db {
