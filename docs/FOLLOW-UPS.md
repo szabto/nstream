@@ -1,0 +1,33 @@
+# Follow-ups
+
+Known, accepted issues from the reviews (none blocks normal use). Grouped by area.
+
+## Playback / HLS
+- A backward seek of more than ~3 min can cause one avoidable ffmpeg restart when playback reaches the old live edge (segment pruning is keyed on the last requested segment). Fix: never prune current-run segments in `[lastRequested, highestDone]`.
+- Prewarmed resume segments could be pruned if a client fetches segment 0 before seeking (unverified on AVPlay).
+- A segment being served can be pruned under a stale (already aborted) request → ENOENT on that request only.
+- Remux runs that keep crashing never fall back to transcode automatically (Force transcode works).
+- Open-GOP HEVC remux cutting is untested; a wrong SeekHead Cues pointer gives up instead of tail-scanning; a non-timeout keyframe read error is cached as "no index".
+- Text-subtitle cue spanning a seek point is not shown (spec limitation).
+- Release switch inside the player sends its progress report without waiting (≤10 s of resume position can be lost).
+- `-tune ll` on NVENC may cost some quality; consider `-tune hq` after watching on the NAS.
+- CPU tone-map fallback assumes 10-bit HDR input.
+
+## Torrent / storage
+- Rolling mode re-selects all wanted ranges on every window update (CPU only; correctness fine). Only re-select when the window changes.
+- Legacy partial caches open in full mode; a torrent stays full once opened full; memory/window settings apply to newly opened torrents.
+- Seeding restore re-downloads the `.torrent` from nCore (seeding is lost if the release disappears from search); consider persisting `.torrent` files.
+- DELETE/idle sweeps queue behind a start stuck on nCore/peers; add timeouts to `downloadTorrent`/`engine.open`.
+- Status page: rolling-session rows (0 bytes) are hidden, so their ratio isn't shown; memory accounting excludes in-flight buffers.
+
+## TV app
+- From Setup → Server address, switching to an already-configured server lands on the Setup form (Back/relaunch fixes it); navigate to Home when status says configured.
+- Real-AVPlay behaviour to verify: remux time offset/calibration, buffering parameters, track mapping, `SET_MODE_4K` on HD files.
+- Focus memory: stale opener restore after red/green shortcuts; duplicate cards restore the first match; unbounded focus map.
+- f/m shortcuts are lowercase only.
+
+## Server / misc
+- nCore password is passed to `security` via argv on macOS (briefly visible in `ps`).
+- Settings page stays blank if the settings fetch fails.
+- EXTRAS-only seeded releases count as "available".
+- TMDB stale-cache fallback can mask a revoked key; genre-list errors are swallowed on Home.
