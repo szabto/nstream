@@ -17,6 +17,10 @@ export function Search() {
 
   useEffect(() => {
     setParams(debounced ? { q: debounced } : {}, { replace: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [debounced])
+
+  useEffect(() => {
     let cancelled = false
     setLoading(true)
     api.search(debounced)
@@ -24,7 +28,7 @@ export function Search() {
       .catch(() => {})
       .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
-  }, [debounced, setParams])
+  }, [debounced])
 
   const shown = apply(results)
   return (

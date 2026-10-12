@@ -68,6 +68,7 @@ label { display: grid; gap: 6px; font-size: 14px; }
 .row__track::-webkit-scrollbar { display: none; }
 .row__arrow { position: absolute; top: 8px; bottom: 24px; width: var(--gutter); z-index: 3; border: 0; background: rgba(20,20,20,.6); font-size: 40px; cursor: pointer; opacity: 0; transition: opacity .2s; }
 .row__wrap:hover .row__arrow { opacity: 1; }
+.row__arrow:focus-visible { opacity: 1; }
 .row__arrow--left { left: 0; } .row__arrow--right { right: 0; }
 
 .card { position: relative; flex: 0 0 clamp(120px, 14vw, 200px); aspect-ratio: 2 / 3; border-radius: var(--radius); overflow: hidden; background: var(--bg-elev);
