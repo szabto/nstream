@@ -41,3 +41,7 @@ Known, accepted issues from the reviews (none blocks normal use). Grouped by are
 - Settings page stays blank if the settings fetch fails.
 - EXTRAS-only seeded releases count as "available".
 - TMDB stale-cache fallback can mask a revoked key; genre-list errors are swallowed on Home.
+
+## Phase 2 residuals (final review)
+- With broken nCore credentials and `maxActiveDownloads > 1`, one burst of up to `maxActiveDownloads` login attempts can happen before the auth block engages (no single-flight login in `NcoreClient`). Fix: share one in-flight relogin promise in `NcoreClient.authed()`.
+- The Movie page's download button drops the `waiting` / `lastError` / `retryAt` fields, so a download waiting for a memory-streaming viewer shows "Downloading · 0%" there (the Torrents page is correct).
