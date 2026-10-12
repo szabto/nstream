@@ -100,6 +100,7 @@ export class PlaybackManager {
   private readonly createSession: (opts: HlsSessionOptions) => HlsLike
   private readonly now: () => number
   private active: Active | null = null
+  private startQueue: Promise<unknown> = Promise.resolve()
 
   constructor(deps: ManagerDeps) {
     this.deps = deps
@@ -108,7 +109,20 @@ export class PlaybackManager {
     this.now = deps.now ?? Date.now
   }
 
-  async start(req: StartRequest): Promise<SessionInfo> {
+  // Overlapping start() calls (double click, rapid track/quality switch) must not both read
+  // `this.active` before either has assigned it — that would orphan the loser's opened torrent
+  // and HLS session. Serialize: each call runs its body only once the previous one has settled
+  // (success or failure), and a rejection never breaks the chain for the next caller.
+  start(req: StartRequest): Promise<SessionInfo> {
+    const result = this.startQueue.then(() => this.startInner(req))
+    this.startQueue = result.then(
+      () => undefined,
+      () => undefined,
+    )
+    return result
+  }
+
+  private async startInner(req: StartRequest): Promise<SessionInfo> {
     const prev = this.active
     let torrent: OpenedTorrent
     let info: MediaInfo | null = null
@@ -129,7 +143,15 @@ export class PlaybackManager {
     const entry: Active = { id, tmdbId: req.tmdbId, torrentId: req.torrentId, torrent, info, subtitles: [], hls: null, lastSeen: this.now() }
     this.active = entry
 
-    if (!entry.info) entry.info = await this.probeFn(`${this.deps.internalBaseUrl}/internal/file/${id}`)
+    if (!entry.info) {
+      try {
+        entry.info = await this.probeFn(`${this.deps.internalBaseUrl}/internal/file/${id}`)
+      } catch (err) {
+        // Leave no half-initialised (hls: null) entry behind: tear it down like end() would.
+        await this.end(id)
+        throw err
+      }
+    }
     const media = entry.info
     entry.subtitles = [...media.subtitles, ...externalSubtitleTracks(torrent)]
 

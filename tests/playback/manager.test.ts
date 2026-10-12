@@ -127,6 +127,21 @@ describe('PlaybackManager', () => {
     expect([...mgr.activeTorrentIds()]).toEqual(['43'])
   })
 
+  it('serializes overlapping start() calls so neither orphans its torrent/HLS session', async () => {
+    const { mgr, engine, sessions } = setup()
+    const [a, b] = await Promise.all([
+      mgr.start({ tmdbId: 1, torrentId: '42' }),
+      mgr.start({ tmdbId: 1, torrentId: '43' }),
+    ])
+    expect(a.torrentId).toBe('42')
+    expect(b.torrentId).toBe('43')
+    expect(engine.close).toHaveBeenCalledWith('42')
+    expect([...mgr.activeTorrentIds()]).toEqual(['43'])
+    expect(sessions).toHaveLength(2)
+    expect(sessions[0].hls.stop).toHaveBeenCalled()
+    expect(sessions[1].hls.stop).not.toHaveBeenCalled()
+  })
+
   it('burns image subtitles only', async () => {
     const { mgr, sessions } = setup()
     const img = await mgr.start({ tmdbId: 1, torrentId: '42', subtitleId: 'emb-1' })
@@ -171,5 +186,13 @@ describe('PlaybackManager', () => {
   it('unknown release → NotFoundError', async () => {
     const { mgr } = setup()
     await expect(mgr.start({ tmdbId: 1, torrentId: 'missing' })).rejects.toBeInstanceOf(NotFoundError)
+  })
+
+  it('cleans up the torrent and session slot when probe fails', async () => {
+    const { mgr, engine, probe } = setup()
+    probe.mockRejectedValueOnce(new Error('ffprobe exploded'))
+    await expect(mgr.start({ tmdbId: 1, torrentId: '42' })).rejects.toThrow('ffprobe exploded')
+    expect([...mgr.activeTorrentIds()]).toEqual([])
+    expect(engine.close).toHaveBeenCalledWith('42')
   })
 })

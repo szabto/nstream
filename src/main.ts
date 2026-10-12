@@ -51,8 +51,6 @@ const manager = new PlaybackManager({
   internalBaseUrl: `http://127.0.0.1:${config.port}`,
   getSettings: () => settings.get(),
 })
-setInterval(() => void manager.sweepIdle(), 30_000).unref()
-
 const app = buildApp({
   config,
   setup: { settings, secrets, ncore, tmdb, db },
@@ -60,6 +58,11 @@ const app = buildApp({
   movies: { tmdb, releases, progress, db, getPrefs },
   playback: { manager },
 })
+
+setInterval(() => {
+  manager.sweepIdle().catch((err: unknown) => app.log.error({ err: String(err) }, 'idle sweep failed'))
+}, 30_000).unref()
+
 await app.listen({ port: config.port, host: config.host })
 
 const shutdown = async () => {
