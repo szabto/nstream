@@ -11,9 +11,9 @@ describe('openDb', () => {
     const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all() as { name: string }[]).map((r) => r.name)
     expect(tables).toEqual(['availability', 'cache_entries', 'ncore_session', 'progress', 'releases', 'search_history', 'settings', 'tmdb_cache'])
     const v = db.prepare('PRAGMA user_version').get() as { user_version: number }
-    expect(v.user_version).toBe(2)
+    expect(v.user_version).toBe(3)
     const cols = (db.prepare("PRAGMA table_info(cache_entries)").all() as { name: string }[]).map((c) => c.name)
-    expect(cols).toEqual(expect.arrayContaining(['name', 'tmdb_id', 'size_bytes', 'downloaded_bytes', 'uploaded_bytes']))
+    expect(cols).toEqual(expect.arrayContaining(['name', 'tmdb_id', 'size_bytes', 'downloaded_bytes', 'uploaded_bytes', 'seeding']))
   })
 
   it('is idempotent when reopened (migrations not re-run)', () => {
@@ -70,7 +70,7 @@ describe('openDb', () => {
 
     const db = openDb(file)
     const v = db.prepare('PRAGMA user_version').get() as { user_version: number }
-    expect(v.user_version).toBe(2)
+    expect(v.user_version).toBe(3)
     const row = db.prepare('SELECT * FROM cache_entries WHERE torrent_id = ?').get('42') as Record<string, unknown>
     expect(row).toMatchObject({
       torrent_id: '42',

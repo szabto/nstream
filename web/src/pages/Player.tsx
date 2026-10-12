@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
 import Hls from 'hls.js'
 import { ApiError, api } from '../api.ts'
-import type { PlaybackStatus, ReleaseGroup, SessionInfo } from '../api.ts'
+import type { PlaybackStatus, ReleaseGroup, SessionInfo, StorageMode } from '../api.ts'
 import { apiUrl } from '../apiBase.ts'
 import { formatSpeed } from '../format.ts'
 import { keyAction } from '../nav/tvKeys.ts'
@@ -52,6 +52,10 @@ export function Player() {
   const [params] = useSearchParams()
   const torrentParam = params.get('torrent') ?? ''
   const tParam = params.get('t')
+  // "Download & seed this one" from the movie page; absent → the server's default storage mode.
+  const storageParam = params.get('storage')
+  const storageRef = useRef<StorageMode | undefined>(undefined)
+  storageRef.current = storageParam === 'full' || storageParam === 'rolling' ? storageParam : undefined
   const navigate = useNavigate()
 
   const shellRef = useRef<HTMLDivElement>(null)
@@ -234,7 +238,8 @@ export function Player() {
     setBuffering(true)
     setBufferingSince(Date.now())
     try {
-      const s = await api.startSession({ tmdbId, ...opts, caps: detectCaps(), forceTranscode: forcedRef.current })
+      const storageMode = storageRef.current
+      const s = await api.startSession({ tmdbId, ...opts, caps: detectCaps(), forceTranscode: forcedRef.current, ...(storageMode ? { storageMode } : {}) })
       if (epoch !== startEpoch.current) return
       sessionRef.current = s
       setSession(s)

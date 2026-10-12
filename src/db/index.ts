@@ -46,6 +46,9 @@ const MIGRATIONS: string[] = [
   ALTER TABLE cache_entries ADD COLUMN downloaded_bytes INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE cache_entries ADD COLUMN uploaded_bytes INTEGER NOT NULL DEFAULT 0;
   `,
+  `
+  ALTER TABLE cache_entries ADD COLUMN seeding INTEGER NOT NULL DEFAULT 0;
+  `,
 ]
 
 export function openDb(file: string): Db {

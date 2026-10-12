@@ -1,7 +1,23 @@
+import fs from 'node:fs'
 import path from 'node:path'
-import type { Readable } from 'node:stream'
+import { Readable } from 'node:stream'
 import WebTorrent from 'webtorrent'
 import type { WTTorrent } from 'webtorrent'
+import { HybridStore } from './hybridStore.ts'
+import { RollingController } from './rolling.ts'
+import type { RollingTorrent, WindowInfo } from './rolling.ts'
+
+export type StorageMode = 'rolling' | 'full'
+
+export interface StorageStats {
+  mode: StorageMode
+  /** Rolling only (0 in full mode): chunk bytes held in RAM / spilled to the temp disk store. */
+  memoryBytes: number
+  memoryLimitBytes: number
+  spilledBytes: number
+  /** Rolling only: the kept window around the playhead, once a position is known. */
+  window: WindowInfo | null
+}
 
 export interface TorrentFileEntry {
   name: string
@@ -20,6 +36,7 @@ export interface TorrentStats {
   received: number
   /** Exactly 100 buckets; each is the fraction (0..1) of the video file's pieces present in that bucket. */
   pieceMap: number[]
+  storage: StorageStats
 }
 
 export interface StreamableFile {
@@ -36,16 +53,39 @@ export interface OpenedTorrent {
   videoIndex: number
   video: StreamableFile
   subtitles: { index: number; name: string }[]
+  mode: StorageMode
+  /** The .torrent this was opened from (lets a caller reopen it in another mode). */
+  torrentFile: Buffer
   readFile(index: number): Promise<Buffer>
   stats(): TorrentStats
   addPeer(addr: string): void
+  /**
+   * Moves the playback window (rolling mode: fetch [pos, pos + read-ahead], keep from
+   * pos − keep-behind, evict the rest). A no-op in full mode, where the whole file downloads.
+   */
+  setWindow(positionSec: number, durationSec: number): void
+}
+
+export interface OpenOptions {
+  mode?: StorageMode
+  /** Rolling mode: RAM for the chunk store before it spills to disk. */
+  memoryLimitBytes?: number
+  readAheadSec?: number
+  keepBehindSec?: number
+  fileIndex?: number
 }
 
 export interface EngineOptions {
   dir: string
+  /** Rolling mode spill files go to `<spillDir>/<key>`; default `<dir>/.spill`. */
+  spillDir?: string
   client?: WebTorrent
   headTailBytes?: number
 }
+
+const DEFAULT_MEMORY_LIMIT = 2048 * 1024 * 1024
+/** Container header / trailing index bytes prefetched (and, in rolling mode, never evicted). */
+export const HEAD_TAIL_BYTES = 10 * 1024 * 1024
 
 const VIDEO_EXT = /\.(mkv|mp4|m4v|avi|m2ts|ts|mov|wmv|webm|mpg)$/i
 const SUB_EXT = /\.(srt|ass|ssa|vtt)$/i
@@ -80,73 +120,132 @@ export function computePieceMap(has: (pieceIndex: number) => boolean, first: num
   return out
 }
 
+interface Opened {
+  t: WTTorrent
+  mode: StorageMode
+  rolling: RollingController | null
+}
+
+type ByteRange = { start: number; end: number }
+
 export class TorrentEngine {
   private readonly client: WebTorrent
   private readonly dir: string
+  private readonly spillDir: string
   private readonly headTailBytes: number
   private readonly open_ = new Map<string, Promise<OpenedTorrent>>()
-  private readonly torrents = new Map<string, WTTorrent>()
+  private readonly torrents = new Map<string, Opened>()
 
   constructor(opts: EngineOptions) {
     this.dir = opts.dir
-    this.headTailBytes = opts.headTailBytes ?? 10 * 1024 * 1024
+    this.spillDir = opts.spillDir ?? path.join(opts.dir, '.spill')
+    this.headTailBytes = opts.headTailBytes ?? HEAD_TAIL_BYTES
     this.client = opts.client ?? new WebTorrent({ dht: false, lsd: false, natUpnp: false, natPmp: false, webSeeds: false })
   }
 
-  open(torrentFile: Buffer, key: string, fileIndex?: number): Promise<OpenedTorrent> {
+  /**
+   * Opens (or returns the already open) torrent for `key`. An already open torrent is returned
+   * as is, whatever `opts.mode` asks for — callers check `mode` and reopen if they must.
+   */
+  open(torrentFile: Buffer, key: string, opts: OpenOptions = {}): Promise<OpenedTorrent> {
     const existing = this.open_.get(key)
     if (existing) return existing
-    const p = this.add(torrentFile, key, fileIndex)
+    const p = this.add(torrentFile, key, opts)
     this.open_.set(key, p)
     p.catch(() => this.open_.delete(key))
     return p
   }
 
+  isOpen(key: string): boolean {
+    return this.open_.has(key)
+  }
+
+  /** Closes a torrent. Full mode keeps its files on disk; rolling mode drops its memory + spill store. */
   async close(key: string): Promise<void> {
-    const t = this.torrents.get(key)
+    const o = this.torrents.get(key)
     this.open_.delete(key)
     this.torrents.delete(key)
-    if (!t) return
-    await new Promise<void>((resolve) => this.client.remove(t, { destroyStore: false }, () => resolve()))
+    if (!o) return
+    o.rolling?.destroy()
+    await new Promise<void>((resolve) => this.client.remove(o.t, { destroyStore: o.mode === 'rolling' }, () => resolve()))
+  }
+
+  /** Global upload rate limit in bytes/s; 0 (or less) = unlimited. */
+  setUploadLimit(bytesPerSec: number): void {
+    this.client.throttleUpload(bytesPerSec > 0 ? Math.round(bytesPerSec) : -1)
   }
 
   async destroy(): Promise<void> {
     await new Promise<void>((resolve) => this.client.destroy(() => resolve()))
   }
 
-  private add(torrentFile: Buffer, key: string, fileIndex?: number): Promise<OpenedTorrent> {
+  private add(torrentFile: Buffer, key: string, opts: OpenOptions): Promise<OpenedTorrent> {
+    const mode = opts.mode ?? 'full'
     const dir = path.join(this.dir, key)
+    let store: HybridStore | null = null
+    const spill = path.join(this.spillDir, key)
+    if (mode === 'rolling') fs.rmSync(spill, { recursive: true, force: true }) // stale from a crash
+    const addOpts =
+      mode === 'rolling'
+        ? {
+            path: dir,
+            deselect: true,
+            store: HybridStore,
+            // No LRU cache wrapper: it would hold evicted pieces (and memory) outside the store.
+            storeCacheSlots: 0,
+            storeOpts: {
+              memoryLimitBytes: opts.memoryLimitBytes ?? DEFAULT_MEMORY_LIMIT,
+              spillDir: spill,
+              onCreate: (s: HybridStore) => (store = s),
+            },
+          }
+        : { path: dir, deselect: true }
     return new Promise((resolve, reject) => {
-      const torrent = this.client.add(torrentFile, { path: dir, deselect: true }, (t) => {
+      const torrent = this.client.add(torrentFile, addOpts, (t) => {
         try {
-          resolve(this.prepare(t, key, dir, fileIndex))
+          resolve(this.prepare(t, key, dir, mode, store, opts))
         } catch (err) {
+          this.torrents.get(key)?.rolling?.destroy()
           this.torrents.delete(key)
-          this.client.remove(t, { destroyStore: false }, () => reject(err))
+          this.client.remove(t, { destroyStore: mode === 'rolling' }, () => reject(err))
         }
       })
       torrent.once('error', reject)
     })
   }
 
-  private prepare(t: WTTorrent, key: string, dir: string, fileIndex?: number): OpenedTorrent {
+  private prepare(t: WTTorrent, key: string, dir: string, mode: StorageMode, store: HybridStore | null, opts: OpenOptions): OpenedTorrent {
     const files = t.files.map((f) => ({ name: f.name, path: f.path, length: f.length }))
-    const videoIndex = fileIndex ?? pickVideoFile(files)
+    const videoIndex = opts.fileIndex ?? pickVideoFile(files)
     if (videoIndex < 0 || videoIndex >= files.length) throw new Error('No playable video file in torrent')
-    this.torrents.set(key, t)
     const video = t.files[videoIndex]
-
-    video.select(0)
     const subs = subtitleFileIndexes(files)
     for (const i of subs) t.files[i].select(1)
 
-    // Prefetch container headers and trailing index (MKV cues / MP4 moov) at high priority.
     const pl = t.pieceLength
     const first = Math.floor(video.offset / pl)
     const last = Math.floor((video.offset + video.length - 1) / pl)
     const n = Math.max(1, Math.ceil(this.headTailBytes / pl))
-    t.select(first, Math.min(last, first + n - 1), 1)
-    t.select(Math.max(first, last - n + 1), last, 1)
+
+    let rolling: RollingController | null = null
+    if (mode === 'rolling') {
+      if (!store) throw new Error('rolling store was not created')
+      rolling = new RollingController(t as unknown as RollingTorrent, store, {
+        fileOffset: video.offset,
+        fileLength: video.length,
+        readAheadSec: opts.readAheadSec ?? 60,
+        keepBehindSec: opts.keepBehindSec ?? 60,
+        headTailPieces: n,
+      })
+      rejectEvictedRequests(t)
+    } else {
+      video.select(0)
+      // Prefetch container headers and trailing index (MKV cues / MP4 moov) at high priority.
+      t.select(first, Math.min(last, first + n - 1), 1)
+      t.select(Math.max(first, last - n + 1), last, 1)
+    }
+    this.torrents.set(key, { t, mode, rolling })
+    const hybrid = store as HybridStore | null
 
     return {
       key,
@@ -154,26 +253,101 @@ export class TorrentEngine {
       dir,
       files,
       videoIndex,
+      mode,
+      torrentFile: Buffer.from(t.torrentFile),
       video: {
         name: video.name,
         length: video.length,
-        createReadStream: (range) => video.createReadStream(range),
+        createReadStream: (range) => (rolling ? rollingStream(t, video, rolling, range) : video.createReadStream(range)),
       },
       subtitles: subs.map((index) => ({ index, name: files[index].name })),
       readFile: async (index) => Buffer.from(await t.files[index].arrayBuffer()),
-      stats: () => ({
-        peers: t.numPeers,
-        downloadSpeed: t.downloadSpeed,
-        uploadSpeed: t.uploadSpeed,
-        progress: video.progress,
-        downloaded: t.downloaded,
-        uploaded: t.uploaded,
-        received: t.received,
-        pieceMap: computePieceMap((i) => t.bitfield.get(i), first, last),
-      }),
+      stats: () => {
+        const s = hybrid?.stats()
+        return {
+          peers: t.numPeers,
+          downloadSpeed: t.downloadSpeed,
+          uploadSpeed: t.uploadSpeed,
+          progress: video.progress,
+          downloaded: t.downloaded,
+          uploaded: t.uploaded,
+          received: t.received,
+          pieceMap: computePieceMap((i) => t.bitfield.get(i), first, last),
+          storage: {
+            mode,
+            memoryBytes: s?.memoryBytes ?? 0,
+            memoryLimitBytes: s?.memoryLimitBytes ?? 0,
+            spilledBytes: s?.spilledBytes ?? 0,
+            window: rolling?.windowInfo() ?? null,
+          },
+        }
+      },
       addPeer: (addr) => {
         t.addPeer(addr)
       },
+      setWindow: (positionSec, durationSec) => rolling?.setWindow(positionSec, durationSec),
     }
   }
+}
+
+/**
+ * BitTorrent cannot revoke a HAVE, so peers may still request a piece the rolling window evicted.
+ * WebTorrent silently ignores a request for a piece it no longer has (`this.pieces[index]` set
+ * again by _markUnverified) — the peer just waits until it times out. Answer it instead: the
+ * respond callback with an error drops it from the wire's queue and sends a REJECT (fast extension).
+ * Uploading pieces still inside the window continues normally (good for the private tracker ratio).
+ */
+function rejectEvictedRequests(t: WTTorrent): void {
+  t.on('wire', (wire: WTWire) => {
+    wire.on('request', (index: number, _offset: number, _length: number, respond: (err: Error | null) => void) => {
+      if (t.pieces[index]) respond(new Error('piece not available'))
+    })
+  })
+}
+
+interface WTWire {
+  on(event: 'request', fn: (index: number, offset: number, length: number, respond: (err: Error | null) => void) => void): unknown
+}
+
+type FileIter = AsyncIterator<Uint8Array> & { _startPiece?: number; _endPiece?: number }
+
+/**
+ * A byte-range read in rolling mode. WebTorrent's own file stream selects its whole range (to EOF
+ * for an open-ended HTTP range) for download, which would defeat the memory window; instead the
+ * stream's selection is dropped at once and the read is registered as a reader whose
+ * [cursor, cursor + read-ahead] the rolling controller selects and protects as it advances.
+ * A read that ends short (a piece vanished under it) errors instead of silently truncating.
+ */
+function rollingStream(t: WTTorrent, video: WTTorrent['files'][number], rolling: RollingController, range: ByteRange): Readable {
+  const end = Math.min(range.end, video.length - 1)
+  const expected = Math.max(0, end - range.start + 1)
+  const reader = rolling.openReader(range.start, end)
+  const iterator = (video as unknown as { [Symbol.asyncIterator](o: ByteRange): FileIter })[Symbol.asyncIterator]({ start: range.start, end })
+  if (typeof iterator._startPiece === 'number' && typeof iterator._endPiece === 'number') {
+    t._deselect(iterator._startPiece, iterator._endPiece, true)
+  }
+  let closed = false
+  const cleanup = () => {
+    if (closed) return
+    closed = true
+    reader.close()
+    void iterator.return?.()
+  }
+  async function* gen(): AsyncGenerator<Buffer> {
+    let got = 0
+    try {
+      while (got < expected) {
+        const { value, done } = await iterator.next()
+        if (done) throw new Error(`torrent read ended early (${got}/${expected} bytes)`)
+        got += value.byteLength
+        reader.advance(value.byteLength)
+        yield Buffer.from(value.buffer, value.byteOffset, value.byteLength)
+      }
+    } finally {
+      cleanup()
+    }
+  }
+  const stream = Readable.from(gen(), { highWaterMark: 1 })
+  stream.once('close', cleanup)
+  return stream
 }

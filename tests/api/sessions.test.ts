@@ -91,6 +91,15 @@ describe('session API', () => {
     expect(manager.start).toHaveBeenLastCalledWith({ tmdbId: 1, torrentId: '42', caps })
   })
 
+  it('POST /api/sessions accepts a storage mode override and rejects unknown ones', async () => {
+    const { app, manager } = setup()
+    const ok = await app.inject({ method: 'POST', url: '/api/sessions', payload: { tmdbId: 1, torrentId: '42', storageMode: 'full' } })
+    expect(ok.statusCode).toBe(200)
+    expect(manager.start).toHaveBeenLastCalledWith({ tmdbId: 1, torrentId: '42', storageMode: 'full' })
+    const bad = await app.inject({ method: 'POST', url: '/api/sessions', payload: { tmdbId: 1, torrentId: '42', storageMode: 'cloud' } })
+    expect(bad.statusCode).toBe(400)
+  })
+
   it('GET /stream/:id/file serves the original file with byte ranges and a video content type', async () => {
     const { app, manager } = setup()
     const full = await app.inject({ url: '/stream/s1/file', remoteAddress: '192.168.1.20' })
@@ -102,7 +111,10 @@ describe('session API', () => {
     expect(part.statusCode).toBe(206)
     expect(part.headers['content-range']).toBe('bytes 2-4/10')
     expect(part.body).toBe('234')
-    expect(manager.directFile).toHaveBeenCalledWith('s1')
+    expect(manager.directFile).toHaveBeenNthCalledWith(1, 's1', undefined)
+    expect(manager.directFile).toHaveBeenNthCalledWith(2, 's1', 2) // range start feeds the rolling window
+    await app.inject({ method: 'HEAD', url: '/stream/s1/file', headers: { range: 'bytes=5-' }, remoteAddress: '192.168.1.20' })
+    expect(manager.directFile).toHaveBeenLastCalledWith('s1', undefined) // HEAD reads nothing
     expect((await app.inject('/stream/nope/file')).statusCode).toBe(404)
   })
 })

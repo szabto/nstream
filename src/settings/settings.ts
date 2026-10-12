@@ -1,5 +1,6 @@
 import type { Db } from '../db/index.ts'
 import type { Lang, Resolution } from '../ncore/types.ts'
+import type { StorageMode } from '../torrent/engine.ts'
 
 export interface Settings {
   tmdbKey: string | null
@@ -8,6 +9,14 @@ export interface Settings {
   cacheLimitGb: number
   showAllReleases: boolean
   ncoreUser: string | null
+  /** Rolling mode: RAM for the piece window before it spills to a temp disk store. */
+  memoryLimitMb: number
+  readAheadSec: number
+  keepBehindSec: number
+  /** Default per start; the movie page can override it ("Download & seed this one"). */
+  storageMode: StorageMode
+  /** Global upload limit in kbit/s; 0 = unlimited. */
+  uploadLimitKbps: number
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -17,6 +26,16 @@ export const DEFAULT_SETTINGS: Settings = {
   cacheLimitGb: 100,
   showAllReleases: false,
   ncoreUser: null,
+  memoryLimitMb: 2048,
+  readAheadSec: 60,
+  keepBehindSec: 60,
+  storageMode: 'rolling',
+  uploadLimitKbps: 0,
+}
+
+/** kbit/s → bytes/s for the torrent client's throttle (0 stays 0 = unlimited). */
+export function uploadLimitBytesPerSec(s: Pick<Settings, 'uploadLimitKbps'>): number {
+  return Math.max(0, s.uploadLimitKbps) * 125
 }
 
 const KEYS = Object.keys(DEFAULT_SETTINGS) as (keyof Settings)[]

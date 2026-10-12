@@ -6,13 +6,19 @@ import { openDb } from '../../src/db/index.ts'
 import { CacheIndex, chooseEvictions, diskUsage } from '../../src/playback/cacheIndex.ts'
 
 describe('chooseEvictions', () => {
-  const e = (torrentId: string, bytes: number, lastAccess: number) =>
-    ({ torrentId, path: `/x/${torrentId}`, bytes, lastAccess, name: null, tmdbId: null, sizeBytes: 0, downloadedBytes: 0, uploadedBytes: 0 })
+  const e = (torrentId: string, bytes: number, lastAccess: number, seeding = false) =>
+    ({ torrentId, path: `/x/${torrentId}`, bytes, lastAccess, name: null, tmdbId: null, sizeBytes: 0, downloadedBytes: 0, uploadedBytes: 0, seeding })
   it('evicts least recently used until under the limit, skipping active', () => {
     const entries = [e('a', 40, 1), e('b', 40, 2), e('c', 40, 3)]
     expect(chooseEvictions(entries, 100, new Set()).map((x) => x.torrentId)).toEqual(['a'])
     expect(chooseEvictions(entries, 50, new Set(['a'])).map((x) => x.torrentId)).toEqual(['b', 'c'])
     expect(chooseEvictions(entries, 200, new Set())).toEqual([])
+  })
+
+  it('never evicts a seeding torrent', () => {
+    const entries = [e('a', 40, 1, true), e('b', 40, 2), e('c', 40, 3)]
+    expect(chooseEvictions(entries, 50, new Set()).map((x) => x.torrentId)).toEqual(['b', 'c'])
+    expect(chooseEvictions(entries, 0, new Set()).map((x) => x.torrentId)).toEqual(['b', 'c'])
   })
 })
 
@@ -49,6 +55,27 @@ describe('CacheIndex', () => {
     idx.addTransfer('a', 10, 2)
     idx.addTransfer('a', 5, 1)
     expect(idx.all()[0]).toMatchObject({ downloadedBytes: 15, uploadedBytes: 3 })
+  })
+
+  it('setSeeding() persists the flag; clear() and evict() skip seeding torrents', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ns-cache-seed-'))
+    let t = 0
+    const idx = new CacheIndex(openDb(':memory:'), () => ++t)
+    for (const id of ['a', 'b']) {
+      fs.mkdirSync(path.join(root, id))
+      idx.touch(id, path.join(root, id), 100)
+    }
+    expect(idx.all().map((x) => x.seeding)).toEqual([false, false])
+    expect(idx.setSeeding('a', true)).toBe(true)
+    expect(idx.setSeeding('nope', true)).toBe(false)
+    expect(idx.all().find((x) => x.torrentId === 'a')?.seeding).toBe(true)
+    expect(idx.seedingIds()).toEqual(['a'])
+    expect(await idx.evict(0, new Set())).toEqual(['b'])
+    expect(await idx.clear(new Set())).toEqual([])
+    expect(fs.existsSync(path.join(root, 'a'))).toBe(true)
+    idx.setSeeding('a', false)
+    expect(idx.seedingIds()).toEqual([])
+    expect(await idx.clear(new Set())).toEqual(['a'])
   })
 
   it('remove() deletes the dir and row, returning false for unknown ids', async () => {

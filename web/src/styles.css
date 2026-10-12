@@ -117,6 +117,11 @@ label { display: grid; gap: 6px; font-size: 14px; }
 
 .settings section { max-width: 520px; display: grid; gap: 12px; margin-bottom: 32px; }
 .settings h2 { font-size: 16px; color: var(--muted); margin: 0; }
+.settings__hint { margin: -4px 0 0; font-size: 13px; }
+.settings__capacity { border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+.settings__capacity caption { text-align: left; font-size: 13px; padding-bottom: 4px; }
+.settings__capacity td { padding: 3px 16px 3px 0; }
+.settings__capacity td:last-child { text-align: right; font-weight: 600; }
 
 /* Ambient backdrop layer — fixed behind the hero/rows (Home) or the hero/body (Movie). Two
    stacked layers crossfade (see components/Ambient.tsx); the scrim keeps rows/body text readable
@@ -159,7 +164,7 @@ label { display: grid; gap: 6px; font-size: 14px; }
 .hero h1 { font-size: clamp(32px, 5vw, 64px); margin: 0 0 16px; font-weight: 800; letter-spacing: -1px; text-shadow: 0 2px 8px rgba(0,0,0,.5); }
 .hero__facts { display: flex; gap: 14px; align-items: center; margin: -8px 0 14px; font-weight: 600; }
 .hero__overview { font-size: clamp(14px, 1.3vw, 18px); line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.hero__actions { display: flex; gap: 12px; margin-top: 20px; }
+.hero__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 20px; }
 /* Replays on every focused/hovered-movie change — see components/Hero.tsx, which keys only this
    text block (not the Play/More info buttons, so remote focus on them survives the swap). */
 .hero__text { animation: hero-text-in var(--motion-med) ease-out both; }
@@ -324,6 +329,14 @@ body.tv .mode-badge { font-size: 15px; }
 .torrent-card__transcoder { margin: 0; }
 .piece-bar { display: flex; height: 18px; border-radius: 3px; overflow: hidden; background: #000; }
 .piece-bar span { flex: 1 1 0; background: var(--accent); }
+.window-bar { position: relative; height: 10px; border-radius: 3px; background: #000; overflow: hidden; }
+.window-bar span { position: absolute; top: 0; bottom: 0; }
+.window-bar__behind { background: var(--accent); opacity: .4; }
+.window-bar__ahead { background: var(--accent); }
+.window-bar__playhead { width: 2px; margin-left: -1px; background: #fff; }
+.btn.btn--on { box-shadow: inset 0 0 0 2px var(--accent); }
+.torrent-card__storage { margin: 0; font-variant-numeric: tabular-nums; }
+.torrents__actions { display: flex; gap: 8px; justify-content: flex-end; }
 
 .torrents__table { width: 100%; border-collapse: collapse; font-size: 14px; }
 .torrents__table th { text-align: left; color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .4px; padding: 8px 12px; border-bottom: 1px solid #333; }

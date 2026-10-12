@@ -161,3 +161,118 @@ describe('TorrentEngine rejects a torrent with no playable video', () => {
     expect(client.torrents.some((t) => t.infoHash === seeded.infoHash)).toBe(false)
   }, 30_000)
 })
+
+describe('TorrentEngine storage modes with a local seeder', () => {
+  const PIECE = 256 * 1024
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ns-torrent-modes-'))
+  const srcDir = path.join(root, 'src', 'Modes.2020.1080p')
+  const movie = crypto.randomBytes(32 * PIECE - 1000) // 32 pieces, short last one
+  const spillDir = path.join(root, 'spill')
+  let seeder: WebTorrent
+  let seeded: WTTorrent
+  let client: WebTorrent
+  let engine: TorrentEngine
+
+  beforeAll(async () => {
+    fs.mkdirSync(srcDir, { recursive: true })
+    fs.writeFileSync(path.join(srcDir, 'movie.mkv'), movie)
+    seeder = new WebTorrent({ dht: false, lsd: false, natUpnp: false, natPmp: false, webSeeds: false })
+    seeded = await new Promise<WTTorrent>((resolve) =>
+      seeder.seed(srcDir, { private: true, announce: [], pieceLength: PIECE } as Parameters<WebTorrent['seed']>[1], resolve),
+    )
+    client = new WebTorrent({ dht: false, lsd: false, natUpnp: false, natPmp: false, webSeeds: false })
+    engine = new TorrentEngine({ dir: path.join(root, 'data'), spillDir, client, headTailBytes: PIECE })
+  })
+
+  afterAll(async () => {
+    await engine.destroy()
+    await new Promise<void>((r) => seeder.destroy(() => r()))
+  })
+
+  const addrOf = async (c: WebTorrent): Promise<string> => {
+    for (let i = 0; i < 50; i++) {
+      const a = c.address()
+      if (a?.port) return `127.0.0.1:${a.port}`
+      await new Promise((r) => setTimeout(r, 50))
+    }
+    throw new Error('client not listening')
+  }
+
+  it('rolling: memory stays under the limit (spilling beyond it), pieces outside the window are evicted and re-fetched on seek back', async () => {
+    const limit = 3 * PIECE
+    const t = await engine.open(seeded.torrentFile, 'roll', { mode: 'rolling', memoryLimitBytes: limit, readAheadSec: 4, keepBehindSec: 2 })
+    expect(t.mode).toBe('rolling')
+    t.addPeer(await addrOf(seeder))
+    let maxMem = 0
+    let maxSpill = 0
+    const sampler = setInterval(() => {
+      const s = t.stats().storage
+      maxMem = Math.max(maxMem, s.memoryBytes)
+      maxSpill = Math.max(maxSpill, s.spilledBytes)
+    }, 2)
+    try {
+      const duration = 80 // ≈ 100 KB/s → read-ahead 4 s ≈ 2 pieces, keep-behind 2 s ≈ 1 piece
+      t.setWindow(0, duration)
+      const head = await collect(t.video.createReadStream({ start: 0, end: 12 * PIECE - 1 }))
+      expect(head.equals(movie.subarray(0, 12 * PIECE))).toBe(true)
+
+      // Jump to ~75 %: everything read before (bar the pinned head piece) falls out of the window.
+      t.setWindow(60, duration)
+      const far = await collect(t.video.createReadStream({ start: 24 * PIECE, end: 26 * PIECE - 1 }))
+      expect(far.equals(movie.subarray(24 * PIECE, 26 * PIECE))).toBe(true)
+      await new Promise((r) => setTimeout(r, 50))
+      const map = t.stats().pieceMap
+      // buckets 10..30 ≈ pieces 3..9 — read earlier, now evicted
+      expect(map.slice(10, 31).every((v) => v === 0)).toBe(true)
+      const storage = t.stats().storage
+      expect(storage.memoryBytes + storage.spilledBytes).toBeLessThanOrEqual(10 * PIECE)
+      expect(storage.window).toMatchObject({ playheadSec: 60, durationSec: 80 })
+
+      // Seek back: the evicted pieces are fetched again over the wire.
+      const before = t.stats().received
+      t.setWindow(16, duration)
+      const back = await collect(t.video.createReadStream({ start: 5 * PIECE + 17, end: 7 * PIECE }))
+      expect(back.equals(movie.subarray(5 * PIECE + 17, 7 * PIECE + 1))).toBe(true)
+      expect(t.stats().received - before).toBeGreaterThanOrEqual(2 * PIECE)
+    } finally {
+      clearInterval(sampler)
+    }
+    expect(maxMem).toBeLessThanOrEqual(limit)
+    expect(maxSpill).toBeGreaterThan(0)
+
+    await engine.close('roll')
+    expect(fs.existsSync(path.join(spillDir, 'roll'))).toBe(false)
+    expect(fs.existsSync(path.join(root, 'data', 'roll'))).toBe(false)
+  }, 30_000)
+
+  it('full: the whole file downloads without any reads and is then seeded to another peer', async () => {
+    const t = await engine.open(seeded.torrentFile, 'full', { mode: 'full' })
+    expect(t.mode).toBe('full')
+    t.addPeer(await addrOf(seeder))
+    for (let i = 0; i < 400 && t.stats().progress < 1; i++) await new Promise((r) => setTimeout(r, 50))
+    expect(t.stats().progress).toBe(1)
+    expect(t.stats().storage).toMatchObject({ mode: 'full', memoryBytes: 0, window: null })
+    expect(fs.readFileSync(path.join(root, 'data', 'full', 'Modes.2020.1080p', 'movie.mkv')).equals(movie)).toBe(true)
+
+    // A fresh leecher that only knows our engine gets the whole file from it.
+    const leecher = new WebTorrent({ dht: false, lsd: false, natUpnp: false, natPmp: false, webSeeds: false })
+    try {
+      const lt = await new Promise<WTTorrent>((resolve) => leecher.add(seeded.torrentFile, { path: path.join(root, 'leech') }, resolve))
+      lt.addPeer(await addrOf(client))
+      const got = await collect(lt.files[0].createReadStream())
+      expect(got.equals(movie)).toBe(true)
+      expect(t.stats().uploaded).toBeGreaterThanOrEqual(movie.length)
+    } finally {
+      await new Promise<void>((r) => leecher.destroy(() => r()))
+    }
+  }, 30_000)
+
+  it('setUploadLimit applies a global upload throttle (0 = unlimited)', () => {
+    const calls: number[] = []
+    const fakeClient = { throttleUpload: (r: number) => void calls.push(r) } as unknown as WebTorrent
+    const e = new TorrentEngine({ dir: root, client: fakeClient })
+    e.setUploadLimit(125_000)
+    e.setUploadLimit(0)
+    expect(calls).toEqual([125_000, -1])
+  })
+})

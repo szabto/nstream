@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import Fastify from 'fastify'
 import { registerTorrentRoutes } from '../../src/api/torrents.ts'
 import type { TorrentsDeps } from '../../src/api/torrents.ts'
-import type { ActiveTorrent } from '../../src/playback/manager.ts'
+import type { ActiveTorrent, SeedingTorrent } from '../../src/playback/manager.ts'
 import type { CacheEntry } from '../../src/playback/cacheIndex.ts'
 import type { MovieDetails } from '../../src/tmdb/client.ts'
 
@@ -26,6 +26,9 @@ function activeTorrent(overrides: Partial<ActiveTorrent> = {}): ActiveTorrent {
     encoding: true,
     paused: false,
     segmentsDone: 10,
+    durationSec: 6000,
+    storage: { mode: 'rolling', memoryBytes: 100, memoryLimitBytes: 1000, spilledBytes: 0, window: { fromSec: 10, playheadSec: 70, toSec: 130, durationSec: 6000 } },
+    seeding: false,
     ...overrides,
   }
 }
@@ -41,6 +44,7 @@ function cacheEntry(overrides: Partial<CacheEntry> = {}): CacheEntry {
     sizeBytes: 5000,
     downloadedBytes: 1000,
     uploadedBytes: 250,
+    seeding: false,
     ...overrides,
   }
 }
@@ -69,13 +73,17 @@ function setup(
     active?: ActiveTorrent | null
     cached?: CacheEntry[]
     removeResult?: 'removed' | 'active' | 'not_found'
-    activeDiskUsage?: { torrentId: string; bytes: number } | null
+    liveDiskUsage?: { torrentId: string; bytes: number }[]
+    seeding?: SeedingTorrent[]
+    seedingResult?: 'ok' | 'not_found'
   } = {},
 ) {
   const manager: TorrentsDeps['manager'] = {
     activeTorrent: vi.fn(() => opts.active ?? null),
     removeCached: vi.fn(async () => opts.removeResult ?? 'removed'),
-    activeDiskUsage: vi.fn(async () => opts.activeDiskUsage ?? (opts.active ? { torrentId: opts.active.torrentId, bytes: 0 } : null)),
+    liveDiskUsage: vi.fn(async () => opts.liveDiskUsage ?? []),
+    seedingTorrents: vi.fn(() => opts.seeding ?? []),
+    setSeeding: vi.fn(async () => opts.seedingResult ?? 'ok'),
   }
   const cache: TorrentsDeps['cache'] = { all: vi.fn(() => opts.cached ?? []) }
   const tmdb: TorrentsDeps['tmdb'] = {
@@ -84,7 +92,7 @@ function setup(
       return fakeDetails(id, `Title ${id}`)
     }),
   }
-  const getSettings: TorrentsDeps['getSettings'] = () => ({ cacheLimitGb: 100 })
+  const getSettings: TorrentsDeps['getSettings'] = () => ({ cacheLimitGb: 100, uploadLimitKbps: 0 })
   const app = Fastify()
   registerTorrentRoutes(app, { manager, cache, getSettings, tmdb })
   return { app, manager, cache, tmdb }
@@ -94,7 +102,7 @@ describe('torrents API', () => {
   it('GET /api/torrents: empty state', async () => {
     const { app } = setup()
     const body = (await app.inject('/api/torrents')).json()
-    expect(body).toEqual({ active: null, cached: [], cache: { usedBytes: 0, limitBytes: 100 * 1024 ** 3 } })
+    expect(body).toEqual({ active: null, seeding: [], cached: [], cache: { usedBytes: 0, limitBytes: 100 * 1024 ** 3 }, uploadLimitKbps: 0 })
   })
 
   it('GET /api/torrents: active + cached shape, ratio math, title lookup, sorted by lastAccess desc, path never leaked', async () => {
@@ -140,13 +148,45 @@ describe('torrents API', () => {
       cacheEntry({ torrentId: '42', bytes: 0, lastAccess: 200 }), // stale: end() hasn't run yet, DB row still shows 0
       cacheEntry({ torrentId: '7', bytes: 2000, lastAccess: 50 }),
     ]
-    const { app } = setup({ active, cached, activeDiskUsage: { torrentId: '42', bytes: 5000 } })
+    const { app } = setup({ active, cached, liveDiskUsage: [{ torrentId: '42', bytes: 5000 }] })
     const body = (await app.inject('/api/torrents')).json()
     const row42 = body.cached.find((c: { torrentId: string }) => c.torrentId === '42')
     expect(row42.bytes).toBe(5000)
     const row7 = body.cached.find((c: { torrentId: string }) => c.torrentId === '7')
     expect(row7.bytes).toBe(2000)
     expect(body.cache.usedBytes).toBe(5000 + 2000)
+  })
+
+  it('GET /api/torrents: lists seeding torrents with titles; live disk usage applies to their rows', async () => {
+    const seeding: SeedingTorrent[] = [
+      { torrentId: '7', tmdbId: 11, name: 'Other', sizeBytes: 5000, progress: 1, peers: 2, downloadSpeed: 0, uploadSpeed: 300, lifetimeDownloaded: 5000, lifetimeUploaded: 2500, ratio: 0.5, active: false },
+    ]
+    const cached = [cacheEntry({ torrentId: '7', bytes: 10, seeding: true })]
+    const { app } = setup({ seeding, cached, liveDiskUsage: [{ torrentId: '7', bytes: 4096 }] })
+    const body = (await app.inject('/api/torrents')).json()
+    expect(body.seeding).toEqual([{ ...seeding[0], title: 'Title 11' }])
+    expect(body.cached[0]).toMatchObject({ torrentId: '7', seeding: true, bytes: 4096 })
+  })
+
+  it('GET /api/torrents: rows without files (rolling sessions) are not listed as cache, unless active or seeding', async () => {
+    const cached = [
+      cacheEntry({ torrentId: 'gone', bytes: 0 }),
+      cacheEntry({ torrentId: 'seed', bytes: 0, seeding: true }),
+      cacheEntry({ torrentId: 'disk', bytes: 10 }),
+    ]
+    const { app } = setup({ cached })
+    const body = (await app.inject('/api/torrents')).json()
+    expect(body.cached.map((c: { torrentId: string }) => c.torrentId).sort()).toEqual(['disk', 'seed'])
+  })
+
+  it('POST /api/torrents/:id/seeding pauses/resumes; 404 unknown; 400 on a bad body', async () => {
+    const { app, manager } = setup()
+    const ok = await app.inject({ method: 'POST', url: '/api/torrents/42/seeding', payload: { enabled: false } })
+    expect(ok.statusCode).toBe(200)
+    expect(manager.setSeeding).toHaveBeenCalledWith('42', false)
+    expect((await app.inject({ method: 'POST', url: '/api/torrents/42/seeding', payload: {} })).statusCode).toBe(400)
+    const { app: missing } = setup({ seedingResult: 'not_found' })
+    expect((await missing.inject({ method: 'POST', url: '/api/torrents/x/seeding', payload: { enabled: true } })).statusCode).toBe(404)
   })
 
   it('DELETE /api/torrents/:id → ok, 409 when active, 404 when unknown', async () => {

@@ -12,6 +12,8 @@ export interface SetupDeps {
   ncore: Pick<NcoreClient, 'login'>
   tmdb: Pick<TmdbClient, 'validateKey'>
   db: Db
+  /** Applies settings that take effect immediately (the global upload limit). */
+  onSettingsChanged?: (s: Settings) => void
 }
 
 const setupSchema = {
@@ -37,6 +39,11 @@ const settingsSchema = {
       maxResolution: { type: 'string', enum: ['2160p', '1080p', '720p', 'SD'] },
       cacheLimitGb: { type: 'number', minimum: 5, maximum: 10000 },
       showAllReleases: { type: 'boolean' },
+      memoryLimitMb: { type: 'integer', minimum: 128, maximum: 65536 },
+      readAheadSec: { type: 'integer', minimum: 10, maximum: 1800 },
+      keepBehindSec: { type: 'integer', minimum: 0, maximum: 1800 },
+      storageMode: { type: 'string', enum: ['rolling', 'full'] },
+      uploadLimitKbps: { type: 'integer', minimum: 0, maximum: 10_000_000 },
     },
   },
 } as const
@@ -68,7 +75,9 @@ export function registerSetupRoutes(app: FastifyInstance, deps: SetupDeps): void
   app.put('/api/settings', { schema: settingsSchema }, async (req, reply) => {
     const patch = req.body as Partial<Settings>
     if (patch.tmdbKey && !(await tmdb.validateKey(patch.tmdbKey))) return reply.code(400).send({ error: 'tmdb_key_invalid' })
-    return masked(settings.update(patch))
+    const next = settings.update(patch)
+    deps.onSettingsChanged?.(next)
+    return masked(next)
   })
 
   app.post('/api/logout', async () => {

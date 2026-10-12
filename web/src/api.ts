@@ -4,11 +4,12 @@ import type { ReleasesPayload } from '../../src/api/movies.ts'
 import type { TorrentsPayload } from '../../src/api/torrents.ts'
 import type { Availability } from '../../src/library/availability.ts'
 import type { Progress } from '../../src/library/progress.ts'
-import type { ActiveTorrent, PlaybackStatus, SessionInfo, StartRequest } from '../../src/playback/manager.ts'
+import type { ActiveTorrent, PlaybackStatus, SeedingTorrent, SessionInfo, StartRequest } from '../../src/playback/manager.ts'
+import type { StorageMode, StorageStats } from '../../src/torrent/engine.ts'
 import type { Settings } from '../../src/settings/settings.ts'
 import type { MovieDetails } from '../../src/tmdb/client.ts'
 
-export type { CardMovie, Row, ReleasesPayload, Progress, PlaybackStatus, SessionInfo, Settings, MovieDetails, TorrentsPayload, ActiveTorrent }
+export type { CardMovie, Row, ReleasesPayload, Progress, PlaybackStatus, SessionInfo, Settings, MovieDetails, TorrentsPayload, ActiveTorrent, SeedingTorrent, StorageMode, StorageStats }
 export type { Release } from '../../src/ncore/types.ts'
 export type { ReleaseGroup } from '../../src/ncore/ranking.ts'
 export type { AudioTrack, SubtitleTrack } from '../../src/transcode/probe.ts'
@@ -69,4 +70,6 @@ export const api = {
   },
   torrents: () => request<TorrentsPayload>('GET', '/api/torrents'),
   deleteTorrent: (torrentId: string) => request<{ ok: true }>('DELETE', `/api/torrents/${encodeURIComponent(torrentId)}`),
+  setSeeding: (torrentId: string, enabled: boolean) =>
+    request<{ ok: true }>('POST', `/api/torrents/${encodeURIComponent(torrentId)}/seeding`, { enabled }),
 }

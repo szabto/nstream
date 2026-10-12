@@ -12,6 +12,8 @@ export interface CacheEntry {
   sizeBytes: number
   downloadedBytes: number
   uploadedBytes: number
+  /** Full-mode torrent that keeps seeding (restored on startup); never LRU-evicted. */
+  seeding: boolean
 }
 
 export interface CacheEntryMeta {
@@ -25,7 +27,7 @@ export function chooseEvictions(entries: CacheEntry[], limitBytes: number, activ
   const out: CacheEntry[] = []
   for (const e of [...entries].sort((a, b) => a.lastAccess - b.lastAccess)) {
     if (total <= limitBytes) break
-    if (active.has(e.torrentId)) continue
+    if (active.has(e.torrentId) || e.seeding) continue
     out.push(e)
     total -= e.bytes
   }
@@ -96,9 +98,19 @@ export class CacheIndex {
       .run(downloaded, uploaded, torrentId)
   }
 
+  /** Returns false if the torrent has no cache row. */
+  setSeeding(torrentId: string, seeding: boolean): boolean {
+    const r = this.db.prepare('UPDATE cache_entries SET seeding = ? WHERE torrent_id = ?').run(seeding ? 1 : 0, torrentId)
+    return Number(r.changes) > 0
+  }
+
+  seedingIds(): string[] {
+    return (this.db.prepare('SELECT torrent_id FROM cache_entries WHERE seeding = 1 ORDER BY last_access ASC').all() as { torrent_id: string }[]).map((r) => r.torrent_id)
+  }
+
   all(): CacheEntry[] {
     const rows = this.db
-      .prepare('SELECT torrent_id, path, bytes, last_access, name, tmdb_id, size_bytes, downloaded_bytes, uploaded_bytes FROM cache_entries ORDER BY last_access ASC')
+      .prepare('SELECT torrent_id, path, bytes, last_access, name, tmdb_id, size_bytes, downloaded_bytes, uploaded_bytes, seeding FROM cache_entries ORDER BY last_access ASC')
       .all() as unknown as {
       torrent_id: string
       path: string
@@ -109,6 +121,7 @@ export class CacheIndex {
       size_bytes: number
       downloaded_bytes: number
       uploaded_bytes: number
+      seeding: number
     }[]
     return rows.map((r) => ({
       torrentId: r.torrent_id,
@@ -120,6 +133,7 @@ export class CacheIndex {
       sizeBytes: r.size_bytes,
       downloadedBytes: r.downloaded_bytes,
       uploadedBytes: r.uploaded_bytes,
+      seeding: r.seeding === 1,
     }))
   }
 
@@ -128,7 +142,7 @@ export class CacheIndex {
   }
 
   clear(active: Set<string>): Promise<string[]> {
-    return this.removeAll(this.all().filter((e) => !active.has(e.torrentId)))
+    return this.removeAll(this.all().filter((e) => !active.has(e.torrentId) && !e.seeding))
   }
 
   /** Removes one torrent's cache dir + row. Returns false if the torrent is not cached. */

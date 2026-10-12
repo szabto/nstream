@@ -17,7 +17,13 @@ export function Movie() {
   const [releases, setReleases] = useState<ReleasesPayload | null>(null)
   const [checking, setChecking] = useState(true)
   const [selected, setSelected] = useState<string | null>(null)
+  // "Download & seed this one": starts from the default storage mode in settings.
+  const [seed, setSeed] = useState<boolean | null>(null)
   const userPicked = useRef(false)
+
+  useEffect(() => {
+    api.settings().then((s) => setSeed((cur) => cur ?? s.storageMode === 'full')).catch(() => {})
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -39,8 +45,9 @@ export function Movie() {
     return () => { cancelled = true }
   }, [tmdbId])
 
+  const storageQuery = seed === null ? '' : `&storage=${seed ? 'full' : 'rolling'}`
   const play = (fromStart = false) => {
-    if (selected) navigate(`/watch/${tmdbId}?torrent=${selected}${fromStart ? '&t=0' : ''}`)
+    if (selected) navigate(`/watch/${tmdbId}?torrent=${selected}${fromStart ? '&t=0' : ''}${storageQuery}`)
   }
 
   useEffect(() => {
@@ -81,6 +88,12 @@ export function Movie() {
             </button>
             {canResume && <button className="btn" disabled={!selected} onClick={() => play(true)}>↺ From start</button>}
             <button className="btn" onClick={toggleWatched}>{prog?.watched ? 'Mark unwatched' : 'Mark watched'}</button>
+            {/* A button, not a checkbox: the TV remote's OK (Enter) does not toggle checkboxes. */}
+            <button className={seed ? 'btn btn--on' : 'btn'} aria-pressed={seed ?? false} disabled={seed === null}
+              title="Download the whole movie to the disk cache and keep seeding it, instead of streaming it through the memory window"
+              onClick={() => setSeed((v) => !v)}>
+              {seed ? '✓ ' : ''}Download &amp; seed this one
+            </button>
             {m.trailerKey && <a className="btn" href={`https://www.youtube.com/watch?v=${m.trailerKey}`} target="_blank" rel="noreferrer">Trailer</a>}
           </div>
         </div>

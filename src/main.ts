@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import { loadConfig } from './config.ts'
 import { openDb } from './db/index.ts'
 import { buildApp } from './app.ts'
-import { SettingsStore, loadNcoreCookies, saveNcoreCookies } from './settings/settings.ts'
+import { SettingsStore, loadNcoreCookies, saveNcoreCookies, uploadLimitBytesPerSec } from './settings/settings.ts'
 import { macKeychain } from './settings/keychain.ts'
 import { NcoreClient } from './ncore/client.ts'
 import { TmdbClient } from './tmdb/client.ts'
@@ -14,8 +14,9 @@ import { CacheIndex } from './playback/cacheIndex.ts'
 import { PlaybackManager } from './playback/manager.ts'
 
 const config = loadConfig()
-// stale HLS output from a previous run is never valid
+// stale HLS output and rolling-window spill files from a previous run are never valid
 fs.rmSync(config.hlsDir, { recursive: true, force: true })
+fs.rmSync(config.spillDir, { recursive: true, force: true })
 for (const dir of [config.dataDir, config.torrentDir, config.hlsDir]) fs.mkdirSync(dir, { recursive: true })
 const db = openDb(config.dbPath)
 
@@ -39,7 +40,8 @@ const getPrefs = () => {
   return { lang: s.lang, maxResolution: s.maxResolution, showAll: s.showAllReleases }
 }
 
-const engine = new TorrentEngine({ dir: config.torrentDir })
+const engine = new TorrentEngine({ dir: config.torrentDir, spillDir: config.spillDir })
+engine.setUploadLimit(uploadLimitBytesPerSec(settings.get()))
 const cache = new CacheIndex(db)
 const manager = new PlaybackManager({
   releases,
@@ -50,10 +52,11 @@ const manager = new PlaybackManager({
   hlsDir: config.hlsDir,
   internalBaseUrl: `http://127.0.0.1:${config.port}`,
   getSettings: () => settings.get(),
+  onError: (msg, err) => app.log.error({ err: String(err) }, msg),
 })
 const app = buildApp({
   config,
-  setup: { settings, secrets, ncore, tmdb, db },
+  setup: { settings, secrets, ncore, tmdb, db, onSettingsChanged: (s) => engine.setUploadLimit(uploadLimitBytesPerSec(s)) },
   browse: { tmdb, progress, history, db, getLang: () => settings.get().lang },
   movies: { tmdb, releases, progress, db, getPrefs },
   playback: { manager },
@@ -65,6 +68,8 @@ setInterval(() => {
 }, 30_000).unref()
 
 await app.listen({ port: config.port, host: config.host })
+// Full-mode torrents keep seeding across restarts (needs nCore for the .torrent; runs in the background).
+void manager.restoreSeeding()
 
 const shutdown = async () => {
   await manager.shutdown()

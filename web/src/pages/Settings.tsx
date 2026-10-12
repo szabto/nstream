@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
+import type { FocusEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { ApiError, api } from '../api.ts'
 import type { Settings as S } from '../api.ts'
 import { getApiBase, isTizen } from '../apiBase.ts'
+import { BITRATE_PRESETS, capacityMinutes, formatMinutes, releaseMbps } from '../capacity.ts'
 import { useAutoFocus } from '../nav/useAutoFocus.ts'
 
 export function Settings() {
@@ -10,9 +12,18 @@ export function Settings() {
   const [s, setS] = useState<S | null>(null)
   const [newKey, setNewKey] = useState('')
   const [note, setNote] = useState<string | null>(null)
+  /** Memory limit being typed — the capacity table follows it before it is saved. */
+  const [memDraft, setMemDraft] = useState<number | null>(null)
+  /** Average bitrate of what is playing now (size ÷ duration), when known. */
+  const [current, setCurrent] = useState<{ name: string; mbps: number } | null>(null)
 
   useEffect(() => {
     api.settings().then(setS).catch(() => {})
+    api.torrents().then((t) => {
+      const a = t.active
+      const mbps = a ? releaseMbps(a.sizeBytes, a.durationSec) : null
+      if (a && mbps) setCurrent({ name: a.title ?? a.name ?? 'Now playing', mbps })
+    }).catch(() => {})
   }, [])
 
   const save = async (patch: Partial<S>) => {
@@ -27,6 +38,18 @@ export function Settings() {
   useAutoFocus([!!s])
 
   if (!s) return <main className="page" />
+  const memMb = memDraft ?? s.memoryLimitMb
+  const capacityRows = [
+    ...BITRATE_PRESETS.map((p) => ({ label: `${p.label} (${p.mbps} Mbit/s)`, mbps: p.mbps })),
+    ...(current ? [{ label: `${current.name} (${current.mbps.toFixed(1)} Mbit/s)`, mbps: current.mbps }] : []),
+  ]
+  const intField = (key: 'memoryLimitMb' | 'readAheadSec' | 'keepBehindSec' | 'uploadLimitKbps') => ({
+    defaultValue: s[key],
+    onBlur: (e: FocusEvent<HTMLInputElement>) => {
+      const v = Math.round(Number(e.target.value))
+      if (Number.isFinite(v) && v !== s[key]) void save({ [key]: v })
+    },
+  })
   return (
     <main className="page settings">
       <h1>Settings</h1>
@@ -61,6 +84,41 @@ export function Settings() {
         <label className="toggle">
           <input type="checkbox" checked={s.showAllReleases} onChange={(e) => save({ showAllReleases: e.target.checked })} />
           <span>Show extras / 3D releases</span>
+        </label>
+      </section>
+      <section>
+        <h2>Buffering</h2>
+        <label>Default storage mode
+          <select value={s.storageMode} onChange={(e) => save({ storageMode: e.target.value as S['storageMode'] })}>
+            <option value="rolling">Stream through memory (rolling window)</option>
+            <option value="full">Download the whole movie &amp; keep seeding</option>
+          </select>
+        </label>
+        <p className="muted settings__hint">
+          {s.storageMode === 'rolling'
+            ? 'Only a window around the playhead is downloaded and kept in memory (spilling to a temp file when it overflows); nothing stays on disk afterwards. The movie page can still download & seed a single film.'
+            : 'Every movie downloads completely into the disk cache and keeps seeding while the server runs (pause it on the Torrents page).'}
+        </p>
+        <label>Memory limit (MB)
+          <input type="number" min={128} max={65536} step={128} {...intField('memoryLimitMb')}
+            onChange={(e) => setMemDraft(Number(e.target.value) || null)} />
+        </label>
+        <table className="settings__capacity">
+          <caption className="muted">The memory window holds about</caption>
+          <tbody>
+            {capacityRows.map((r) => (
+              <tr key={r.label}><td>{r.label}</td><td>{formatMinutes(capacityMinutes(memMb, r.mbps))}</td></tr>
+            ))}
+          </tbody>
+        </table>
+        <label>Read-ahead (seconds)
+          <input type="number" min={10} max={1800} {...intField('readAheadSec')} />
+        </label>
+        <label>Keep behind the playhead (seconds)
+          <input type="number" min={0} max={1800} {...intField('keepBehindSec')} />
+        </label>
+        <label>Upload limit (kbit/s, 0 = unlimited)
+          <input type="number" min={0} max={10000000} step={100} {...intField('uploadLimitKbps')} />
         </label>
       </section>
       <section>

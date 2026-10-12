@@ -34,6 +34,7 @@ const startSchema = {
       startAt: { type: 'number', minimum: 0 },
       caps: capsSchema,
       forceTranscode: { type: 'boolean' },
+      storageMode: { type: 'string', enum: ['rolling', 'full'] },
     },
   },
 } as const
@@ -97,7 +98,9 @@ export function registerSessionRoutes(app: FastifyInstance, deps: { manager: Pla
   // Direct play: the original file over byte ranges (Samsung AVPlay). Viewer traffic — host-guarded
   // like every route, and refreshes the session's idle timer.
   app.get<Id>('/stream/:id/file', (req, reply) => {
-    const file = manager.directFile(req.params.id)
+    // A range start tells the rolling window where the player is reading (a seek moves it).
+    const m = /^bytes=(\d+)-/.exec(req.headers.range ?? '')
+    const file = manager.directFile(req.params.id, req.method === 'GET' && m ? Number(m[1]) : undefined)
     return sendRange(reply, file, req.headers.range, videoContentType(file.name))
   })
 

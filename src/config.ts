@@ -7,6 +7,8 @@ export interface Config {
   dbPath: string
   torrentDir: string
   hlsDir: string
+  /** Rolling-mode chunks spilled beyond the memory limit; wiped on start. */
+  spillDir: string
   webDist: string
 }
 
@@ -19,6 +21,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     dbPath: path.join(dataDir, 'app.db'),
     torrentDir: path.join(dataDir, 'torrents'),
     hlsDir: path.join(dataDir, 'hls'),
+    spillDir: path.join(dataDir, 'spill'),
     webDist: path.resolve('web/dist'),
   }
 }

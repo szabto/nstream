@@ -17,8 +17,9 @@ function setup(opts: { loginOk?: boolean; keyOk?: boolean } = {}) {
     if (err instanceof NcoreAuthError) return reply.code(401).send({ error: 'ncore_auth' })
     return reply.code((err as { statusCode?: number }).statusCode ?? 500).send({ error: String(err) })
   })
-  registerSetupRoutes(app, { settings, secrets, ncore, tmdb, db })
-  return { app, settings, secrets, ncore, tmdb, db }
+  const onSettingsChanged = vi.fn()
+  registerSetupRoutes(app, { settings, secrets, ncore, tmdb, db, onSettingsChanged })
+  return { app, settings, secrets, ncore, tmdb, db, onSettingsChanged }
 }
 
 const body = { ncoreUser: 'alice', ncorePass: 'pw', tmdbKey: 'abcd1234efgh', lang: 'hu' }
@@ -68,6 +69,21 @@ describe('setup API', () => {
     tmdb.validateKey.mockResolvedValueOnce(false)
     const bad = await app.inject({ method: 'PUT', url: '/api/settings', payload: { tmdbKey: 'nope' } })
     expect(bad.statusCode).toBe(400)
+  })
+
+  it('PUT /api/settings accepts and validates the buffering / storage settings and notifies the change hook', async () => {
+    const { app, onSettingsChanged } = setup()
+    const ok = await app.inject({
+      method: 'PUT',
+      url: '/api/settings',
+      payload: { memoryLimitMb: 4096, readAheadSec: 120, keepBehindSec: 30, storageMode: 'full', uploadLimitKbps: 2000 },
+    })
+    expect(ok.statusCode).toBe(200)
+    expect(ok.json()).toMatchObject({ memoryLimitMb: 4096, readAheadSec: 120, keepBehindSec: 30, storageMode: 'full', uploadLimitKbps: 2000 })
+    expect(onSettingsChanged).toHaveBeenCalledWith(expect.objectContaining({ uploadLimitKbps: 2000 }))
+    for (const bad of [{ memoryLimitMb: 10 }, { storageMode: 'cloud' }, { uploadLimitKbps: -1 }, { readAheadSec: 1 }]) {
+      expect((await app.inject({ method: 'PUT', url: '/api/settings', payload: bad })).statusCode).toBe(400)
+    }
   })
 
   it('logout removes password and cookies', async () => {
