@@ -75,7 +75,8 @@ packaging or installing (useful for inspecting the output, e.g. confirming
 
 The first time nStream runs on the TV, it won't know your Mac's address yet (the browser build
 assumes it's being served by that same Mac, but the TV app isn't) — it shows a **Server
-address** screen. Enter your Mac's local address, e.g. `http://10.1.1.209:8090`, and press
+address** screen. Enter the server's local address (your Mac, or the NAS running the Docker
+image), e.g. `http://192.168.1.20:8080`, and press
 **Connect**. The app checks `GET <address>/api/health` before saving; if that fails, check:
 
 - The Mac server is running (`npm start` from the project root, or however you normally run it).
@@ -83,8 +84,10 @@ address** screen. Enter your Mac's local address, e.g. `http://10.1.1.209:8090`,
 - You used `http://`, not `https://` — the server doesn't have a TLS certificate.
 
 Once set, this is remembered on the TV (it's a plain hostname/port, no credentials); change it
-later from **Settings → Server address** in the app, or by deleting and reinstalling the app to
-reset it.
+later from **Settings → Server address** in the app (or the **Server address** button on the
+Setup screen). If the saved address stops answering at launch (server moved or off), the app
+shows the Server address screen again with a "Can't reach …" note, prefilled with the old
+address.
 
 ## Remote control
 

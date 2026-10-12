@@ -67,7 +67,7 @@ one of three modes per session (`src/transcode/modes.ts`):
 | Mode | What happens | When |
 |---|---|---|
 | **direct** | Original file streamed as-is over HTTP byte ranges (`/stream/:id/file`) | Tizen only, when the client's reported codecs/container/HDR cover the file |
-| **remux** | Video stream copied; audio copied or converted (Tizen: non-TS-safe audio → EAC3 5.1; browser: → AAC stereo); repackaged into MPEG-TS HLS segments cut at the file's real keyframes | H.264/HEVC video with a usable keyframe index, when direct isn't possible |
+| **remux** | Video stream copied; audio copied or converted (Tizen: non-TS-safe audio → EAC3 with min(source channels, 6) channels, i.e. up to 5.1; browser: → AAC stereo); repackaged into MPEG-TS HLS segments cut at the file's real keyframes | H.264/HEVC video with a usable keyframe index, when direct isn't possible |
 | **transcode** | Full decode → encode pipeline (the original path) | Unsupported/AV1/VP9 video, no keyframe index, Dolby Vision profile 5 (no HDR10/SDR-compatible base layer), burned-in image subtitles, or "Force transcode" |
 
 The player shows the active mode and reason (e.g. "Original file", "Original video; audio DTS
@@ -87,7 +87,9 @@ Transcoding uses one hardware/software backend, auto-detected at startup (or for
 - **VideoToolbox** — macOS hardware encode, the default there.
 - **NVENC** — NVIDIA hardware encode/decode + CUDA scaling/tone-mapping (the Docker/NAS image);
   a 0.2 s test encode runs at startup, and the server falls back to CPU with a logged warning if
-  it fails (no GPU passed through, wrong driver, etc.).
+  it fails inside a running container (missing `video` capability, driver too old for the NVENC
+  API, etc.). Note that with the compose GPU reservation a broken host driver stops the container
+  from starting at all — see [`docs/DOCKER.md`](docs/DOCKER.md).
 - **CPU** — libx264 + software decode/scale/tone-map; always works, much slower.
 
 HDR/Dolby Vision (profiles with a usable base layer) is tone-mapped to SDR during transcode
@@ -145,7 +147,7 @@ Remote control summary:
 | Play/Pause, Play, Pause, Stop, Rewind, Fast-forward | Standard media key behaviour |
 | Red (Color F0) | Audio & Subtitles panel |
 | Green (Color F1) | Quality panel |
-| Return/Back | Close an open panel, else go back a page, else exit on Home |
+| Return/Back | Close an open panel, else (in the player) hide the on-screen controls, else go back a page, else exit on Home |
 
 The TV uses Samsung's native AVPlay for direct/remux playback where possible, with capability
 negotiation as described above.
@@ -154,8 +156,11 @@ negotiation as described above.
 
 See [`docs/DOCKER.md`](docs/DOCKER.md) for the full guide (driver setup, NVIDIA Container
 Toolkit, image build, secrets, troubleshooting). Summary: `docker compose up -d` after setting
-`SECRET_KEY` in `.env`; host networking recommended; the server auto-falls back to CPU encoding
-if NVENC isn't usable.
+`SECRET_KEY` in `.env` (back that file up — without the key the stored nCore password can't be
+decrypted); host networking recommended. Pascal Quadro cards (P400/P600/P1000…) need the
+proprietary 535 or 580 driver (not `-open`). If the NVENC test encode fails the server falls back
+to CPU encoding, but a broken host driver keeps the container (with its GPU reservation) from
+starting — to run CPU-only, remove the `deploy.devices` reservation and set `ENCODER=cpu`.
 
 ## Security model
 
