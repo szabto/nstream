@@ -1,0 +1,233 @@
+import { spawn as nodeSpawn } from 'node:child_process'
+import type { ChildProcess } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import { TranscodeError } from '../errors.ts'
+import { mergeCues, parseVtt, serializeVtt } from '../shared/vtt.ts'
+import { buildFfmpegArgs } from './ffmpegArgs.ts'
+import { buildVodPlaylist, segmentCount } from './playlist.ts'
+import type { MediaInfo } from './probe.ts'
+import { decideSegment, throttle } from './scheduler.ts'
+import type { EncoderView } from './scheduler.ts'
+
+export type SpawnFn = (cmd: string, args: string[]) => ChildProcess
+
+export interface HlsSessionOptions {
+  input: string
+  info: MediaInfo
+  audioIndex: number | null
+  burnSubtitleIndex: number | null
+  dir: string
+  maxHeight: number
+  spawn?: SpawnFn
+  pollMs?: number
+  segmentTimeoutMs?: number
+}
+
+export interface HlsStatus {
+  encoding: boolean
+  paused: boolean
+  startSegment: number | null
+  highestDone: number | null
+  segmentsDone: number
+  lastError: string | null
+}
+
+interface Run {
+  start: number
+  dir: string
+  proc: ChildProcess
+  running: boolean
+  paused: boolean
+  highestDone: number
+  killedByUs: boolean
+  stderr: string
+  exited: Promise<void>
+}
+
+const SEGMENT_FILE = /^seg(\d+)\.ts$/
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+export class HlsSession {
+  readonly info: MediaInfo
+  private readonly opts: HlsSessionOptions
+  private readonly spawnFn: SpawnFn
+  private readonly pollMs: number
+  private readonly timeoutMs: number
+  private readonly done = new Map<number, string>()
+  private readonly runDirs: string[] = []
+  private run: Run | null = null
+  private lastRequested = 0
+  private crashes = 0
+  private lastError: string | null = null
+  private stopped = false
+  private readonly timer: NodeJS.Timeout
+
+  constructor(opts: HlsSessionOptions) {
+    this.opts = opts
+    this.info = opts.info
+    this.spawnFn = opts.spawn ?? ((cmd, args) => nodeSpawn(cmd, args, { stdio: ['ignore', 'ignore', 'pipe'] }))
+    this.pollMs = opts.pollMs ?? 250
+    this.timeoutMs = opts.segmentTimeoutMs ?? 90_000
+    fs.mkdirSync(opts.dir, { recursive: true })
+    this.timer = setInterval(() => this.tick(), this.pollMs)
+    this.timer.unref()
+  }
+
+  playlist(segmentUrl: (n: number) => string): string {
+    return buildVodPlaylist(this.info.duration, segmentUrl)
+  }
+
+  prewarm(segment: number): void {
+    if (this.stopped) return
+    this.lastRequested = segment
+    if (!this.done.has(segment) && decideSegment(segment, false, this.view()) === 'restart') this.startRun(segment)
+  }
+
+  async getSegment(n: number): Promise<string> {
+    if (this.stopped) throw new TranscodeError('Playback session has ended')
+    if (!Number.isInteger(n) || n < 0 || n >= segmentCount(this.info.duration)) throw new TranscodeError(`Segment ${n} out of range`)
+    this.lastRequested = n
+    const deadline = Date.now() + this.timeoutMs
+    for (;;) {
+      if (this.stopped) throw new TranscodeError('Playback session has ended')
+      this.tick()
+      const action = decideSegment(n, this.done.has(n), this.view())
+      if (action === 'serve') return this.done.get(n)!
+      if (action === 'restart') {
+        if (this.crashes >= 2) throw new TranscodeError(`ffmpeg failed repeatedly: ${this.lastError ?? 'unknown error'}`)
+        this.startRun(n)
+      }
+      if (Date.now() > deadline) throw new TranscodeError(`Timed out waiting for segment ${n}`)
+      await sleep(this.pollMs)
+    }
+  }
+
+  subtitleVtt(index: number): string {
+    const lists = this.runDirs.map((dir) => {
+      try {
+        return parseVtt(fs.readFileSync(path.join(dir, `sub${index}.vtt`), 'utf8'))
+      } catch {
+        return []
+      }
+    })
+    return serializeVtt(mergeCues(lists))
+  }
+
+  status(): HlsStatus {
+    const r = this.run
+    return {
+      encoding: r?.running ?? false,
+      paused: r?.paused ?? false,
+      startSegment: r?.start ?? null,
+      highestDone: r ? r.highestDone : null,
+      segmentsDone: this.done.size,
+      lastError: this.lastError,
+    }
+  }
+
+  async stop(): Promise<void> {
+    if (this.stopped) return
+    this.stopped = true
+    clearInterval(this.timer)
+    await this.killRun()
+    await fs.promises.rm(this.opts.dir, { recursive: true, force: true })
+  }
+
+  private view(): EncoderView | null {
+    const r = this.run
+    return r ? { running: r.running, startSegment: r.start, highestDone: r.highestDone } : null
+  }
+
+  private tick(): void {
+    if (this.stopped || !this.run) return
+    this.scan(this.run)
+    const r = this.run
+    if (!r.running) return
+    const action = throttle(this.lastRequested, r.highestDone, r.paused)
+    if (action === 'pause') {
+      r.proc.kill('SIGSTOP')
+      r.paused = true
+    } else if (action === 'resume') {
+      r.proc.kill('SIGCONT')
+      r.paused = false
+    }
+  }
+
+  private scan(run: Run): void {
+    let files: string[]
+    try {
+      files = fs.readdirSync(run.dir)
+    } catch {
+      return
+    }
+    for (const f of files) {
+      const m = SEGMENT_FILE.exec(f)
+      if (!m) continue
+      const n = Number(m[1])
+      if (!this.done.has(n)) {
+        this.done.set(n, path.join(run.dir, f))
+        this.crashes = 0
+      }
+      if (n > run.highestDone) run.highestDone = n
+    }
+  }
+
+  private startRun(segment: number): void {
+    void this.killRun()
+    const dir = path.join(this.opts.dir, `run-${segment}-${Date.now()}`)
+    fs.mkdirSync(dir, { recursive: true })
+    const args = buildFfmpegArgs({
+      input: this.opts.input,
+      info: this.info,
+      startSegment: segment,
+      audioIndex: this.opts.audioIndex,
+      burnSubtitleIndex: this.opts.burnSubtitleIndex,
+      textSubtitleIndexes: this.info.subtitles.filter((s) => !s.external && s.kind === 'text').map((s) => s.index),
+      outDir: dir,
+      maxHeight: this.opts.maxHeight,
+    })
+    const proc = this.spawnFn('ffmpeg', args)
+    let resolveExit: () => void = () => {}
+    const run: Run = {
+      start: segment,
+      dir,
+      proc,
+      running: true,
+      paused: false,
+      highestDone: segment - 1,
+      killedByUs: false,
+      stderr: '',
+      exited: new Promise((r) => (resolveExit = r)),
+    }
+    proc.stderr?.on('data', (d: Buffer) => {
+      run.stderr = (run.stderr + d.toString()).slice(-4000)
+    })
+    const onEnd = (failed: boolean) => {
+      if (!run.running) return
+      run.running = false
+      this.scan(run)
+      if (failed && !run.killedByUs) {
+        this.crashes++
+        this.lastError = run.stderr.trim() || 'ffmpeg exited with an error'
+      }
+      resolveExit()
+    }
+    proc.on('exit', (code) => onEnd(code !== 0))
+    proc.on('error', (err) => {
+      run.stderr += String(err)
+      onEnd(true)
+    })
+    this.run = run
+    this.runDirs.push(dir)
+  }
+
+  private async killRun(): Promise<void> {
+    const r = this.run
+    if (!r || !r.running) return
+    r.killedByUs = true
+    if (r.paused) r.proc.kill('SIGCONT')
+    r.proc.kill('SIGKILL')
+    await Promise.race([r.exited, sleep(2000)])
+  }
+}
