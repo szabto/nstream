@@ -13,8 +13,10 @@ import { registerMovieRoutes } from './api/movies.ts'
 import type { MoviesDeps } from './api/movies.ts'
 import { registerSessionRoutes } from './api/sessions.ts'
 import { registerTorrentRoutes } from './api/torrents.ts'
+import { registerDownloadRoutes } from './api/downloads.ts'
+import type { DownloadsDeps } from './api/downloads.ts'
 import type { TorrentsDeps } from './api/torrents.ts'
-import { NcoreAuthError, NotConfiguredError, NotFoundError, TmdbAuthError, TranscodeError } from './errors.ts'
+import { CacheFullError, NcoreAuthError, NotConfiguredError, NotFoundError, TmdbAuthError, TranscodeError, TranscodeLimitError } from './errors.ts'
 import { redact } from './log.ts'
 import type { PlaybackManager } from './playback/manager.ts'
 
@@ -25,6 +27,7 @@ export interface AppDeps {
   movies: MoviesDeps
   playback: { manager: PlaybackManager }
   torrents: TorrentsDeps
+  downloads: DownloadsDeps
 }
 
 // A Tizen TV loads these assets from file://, but the browser build is still served by this
@@ -41,6 +44,22 @@ export function registerStatic(app: FastifyInstance, dist: string): void {
     const isApp = req.method === 'GET' && !looksLikeAsset && !/^\/(api|stream|internal)\//.test(url)
     if (isApp) return reply.type('text/html').sendFile('index.html')
     return reply.code(404).send({ error: 'not_found' })
+  })
+}
+
+/** Maps domain errors to their HTTP status and `{ error, message }` body. */
+export function registerErrorHandler(app: FastifyInstance): void {
+  app.setErrorHandler((err, req, reply) => {
+    if (err instanceof NcoreAuthError) return reply.code(401).send({ error: 'ncore_auth', message: err.message })
+    if (err instanceof TmdbAuthError) return reply.code(401).send({ error: 'tmdb_auth', message: err.message })
+    if (err instanceof NotConfiguredError) return reply.code(409).send({ error: 'not_configured', message: err.message })
+    if (err instanceof TranscodeLimitError) return reply.code(429).send({ error: 'transcode_limit', message: err.message })
+    if (err instanceof CacheFullError) return reply.code(507).send({ error: 'cache_full', message: err.message })
+    if (err instanceof TranscodeError) return reply.code(500).send({ error: 'transcode', message: err.message })
+    if (err instanceof NotFoundError) return reply.code(404).send({ error: 'not_found', message: err.message })
+    const status = (err as unknown as { statusCode?: number }).statusCode ?? 500
+    req.log.error({ err: redact(String((err as unknown as Error).stack ?? (err as unknown as Error).message)) }, 'request failed')
+    return reply.code(status).send({ error: 'internal', message: redact((err as unknown as Error).message) })
   })
 }
 
@@ -130,16 +149,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   registerHostGuard(app)
   registerOriginGuard(app)
 
-  app.setErrorHandler((err, req, reply) => {
-    if (err instanceof NcoreAuthError) return reply.code(401).send({ error: 'ncore_auth', message: err.message })
-    if (err instanceof TmdbAuthError) return reply.code(401).send({ error: 'tmdb_auth', message: err.message })
-    if (err instanceof NotConfiguredError) return reply.code(409).send({ error: 'not_configured', message: err.message })
-    if (err instanceof TranscodeError) return reply.code(500).send({ error: 'transcode', message: err.message })
-    if (err instanceof NotFoundError) return reply.code(404).send({ error: 'not_found', message: err.message })
-    const status = (err as unknown as { statusCode?: number }).statusCode ?? 500
-    req.log.error({ err: redact(String((err as unknown as Error).stack ?? (err as unknown as Error).message)) }, 'request failed')
-    return reply.code(status).send({ error: 'internal', message: redact((err as unknown as Error).message) })
-  })
+  registerErrorHandler(app)
 
   registerHealthRoutes(app)
   registerSetupRoutes(app, deps.setup)
@@ -147,6 +157,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   registerMovieRoutes(app, deps.movies)
   registerSessionRoutes(app, deps.playback)
   registerTorrentRoutes(app, deps.torrents)
+  registerDownloadRoutes(app, deps.downloads)
   if (fs.existsSync(deps.config.webDist)) registerStatic(app, deps.config.webDist)
   return app
 }

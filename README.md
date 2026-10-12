@@ -107,7 +107,18 @@ HDR/Dolby Vision (profiles with a usable base layer) is tone-mapped to SDR durin
 A VOD-style HLS playlist covering the whole duration is returned immediately so scrubbing works
 before any data exists. Segments are produced by ffmpeg (transcode) or by direct remux on
 request; seeking far from what's currently being produced restarts the pipeline at the target
-segment. Only one playback session runs at a time — starting a new one ends the previous one.
+segment.
+
+### Several viewers at once
+
+The TV and any number of browsers can play at the same time, independently. Each client has a
+random id (`localStorage` `nstream.clientId`) and a display name from its user agent ("Samsung
+TV", "Chrome on Mac") sent with every start; starting playback replaces only that client's own
+previous session. Viewers of the same release share one open torrent (one download, one probe)
+but get their own HLS session, mode and rolling window; the torrent closes when its last viewer
+leaves (unless it seeds). Watch progress is per movie — last writer wins. At most
+`maxTranscodes` sessions may transcode at once; one more start fails with HTTP 429
+`transcode_limit` (direct play and remux don't count).
 
 ## Buffering & storage modes
 
@@ -124,12 +135,15 @@ movie page):
   other peers while the server runs (per-torrent pause/resume, global upload limit); the regular
   LRU cache-size limit applies.
 
-The Settings page shows how many minutes of playback the memory limit holds at a few typical
+The memory limit is a total: with several movies streaming through memory it is split evenly
+between them (recomputed whenever one opens or closes). The Settings page shows how many minutes
+of playback the memory limit holds at a few typical
 bitrates (4K remux ≈ 80 Mbit/s, 4K WEB ≈ 25, 1080p ≈ 12, 720p ≈ 5) and, once known, at the
 currently-playing release's own average bitrate (size ÷ duration).
 
-The **Torrents** page (`/torrents`) shows: the active torrent (piece map, peers, speed, lifetime
-ratio, memory-window bar or "full download" note, encoder/segment status), everything currently
+The **Torrents** page (`/torrents`) shows: one card per playing session (client name, movie,
+mode, position, its memory-window bar, encoder/segment status, and its torrent's piece map,
+peers, speed, lifetime ratio and viewer count when shared), everything currently
 seeding (with a pause button), and cache history (on-disk size, lifetime up/down, ratio, last
 watched, seed/delete actions) plus total disk cache usage.
 
@@ -192,11 +206,12 @@ starting — to run CPU-only, remove the `deploy.devices` reservation and set `E
 | `cacheLimitGb` | `100` | Disk cache size limit (LRU eviction of finished, non-seeding torrents) |
 | `showAllReleases` | `false` | Show EXTRAS/3D releases (hidden by default) |
 | `ncoreUser` | `null` | nCore username (password lives in the secret store) |
-| `memoryLimitMb` | `2048` | Rolling mode: RAM for the piece window before it spills to a temp disk file |
+| `memoryLimitMb` | `2048` | Rolling mode: RAM for the piece windows before they spill to a temp disk file — a total, split evenly over the torrents streaming through memory |
 | `readAheadSec` | `60` | Rolling mode: seconds downloaded ahead of the playhead |
 | `keepBehindSec` | `60` | Rolling mode: seconds kept behind the playhead before eviction |
 | `storageMode` | `rolling` | Default storage mode per session (`rolling`\|`full`); overridable per movie |
 | `uploadLimitKbps` | `0` | Global BitTorrent upload limit, kbit/s (`0` = unlimited) |
+| `maxTranscodes` | `3` | Sessions allowed to transcode at the same time (1–10); direct play and remux don't count |
 
 ## Environment variables
 
@@ -222,6 +237,6 @@ starting — to run CPU-only, remove the `deploy.devices` reservation and set `E
 - In rolling storage mode, pieces outside the current window are evicted, but BitTorrent has no
   way to revoke a `HAVE` already sent to peers — a peer's request for an evicted piece is
   answered with a protocol-level reject rather than served.
-- Only one playback session runs at a time; starting a new one ends whatever was playing.
+- Two viewers of the same movie share one resume position (last writer wins).
 - When the Mac is the server, it must stay awake (and not go to sleep) for playback and
   background seeding to keep working — there's no built-in `caffeinate`/sleep-prevention.

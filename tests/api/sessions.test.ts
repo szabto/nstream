@@ -100,6 +100,16 @@ describe('session API', () => {
     expect(bad.statusCode).toBe(400)
   })
 
+  it('POST /api/sessions passes the client id and name; rejects empty / oversized ones', async () => {
+    const { app, manager } = setup()
+    const ok = await app.inject({ method: 'POST', url: '/api/sessions', payload: { tmdbId: 1, torrentId: '42', clientId: 'c-1', clientName: 'Chrome on Mac' } })
+    expect(ok.statusCode).toBe(200)
+    expect(manager.start).toHaveBeenLastCalledWith({ tmdbId: 1, torrentId: '42', clientId: 'c-1', clientName: 'Chrome on Mac' })
+    for (const bad of [{ clientId: '' }, { clientId: 'x'.repeat(65) }, { clientName: 'n'.repeat(81) }]) {
+      expect((await app.inject({ method: 'POST', url: '/api/sessions', payload: { tmdbId: 1, torrentId: '42', ...bad } })).statusCode).toBe(400)
+    }
+  })
+
   it('GET /stream/:id/file serves the original file with byte ranges and a video content type', async () => {
     const { app, manager } = setup()
     const full = await app.inject({ url: '/stream/s1/file', remoteAddress: '192.168.1.20' })

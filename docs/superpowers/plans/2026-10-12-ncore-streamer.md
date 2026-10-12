@@ -7541,3 +7541,57 @@ Spec §15.3. **Files:** `Dockerfile`, `.dockerignore`, `docker-compose.yml`, `do
 - Verification here (no NVIDIA GPU on the Mac): `docker build` must succeed (if Docker daemon available) and the container must start in `ENCODER=cpu` mode and answer `/api/health`; NVENC arg generation is covered by unit tests; real GPU verification happens on the NAS during acceptance.
 
 - [ ] Steps: TDD encoders + fileSecrets; Dockerfile/compose/docs; `docker build` + CPU-mode container smoke test; commit `feat: Docker image for NAS with NVENC backend and file secret store`.
+
+---
+
+### Task 25: Multiple simultaneous viewers (spec §16.1)
+
+**Files (expected):** `src/playback/manager.ts` (+ split helpers if it grows: e.g. `src/playback/sessions.ts`, `src/playback/torrentPool.ts`), `src/torrent/rolling.ts`/`engine.ts` (memory budget re-split), `src/api/sessions.ts`, `src/api/torrents.ts`, `src/settings/settings.ts` (+ `maxTranscodes`), `src/api/setup.ts` (schema), `src/errors.ts` (`TranscodeLimitError` → 429 `transcode_limit`), `web/src/clientId.ts` (new), `web/src/api.ts`, `web/src/pages/{Player,Torrents,Settings}.tsx`, tests.
+
+**Behaviour / interfaces:**
+- `StartRequest` gains `clientId: string` (required from the web; server falls back to `'default'` when missing for backward compatibility) and `clientName?: string`. `start()` ends only the previous session with the same clientId; other sessions continue.
+- Manager keeps `Map<sessionId, Session>` and a torrent pool `Map<torrentId, { torrent, users: Set<string /* sessionId | 'download:<id>' | 'seed' */> }>`; a torrent closes when its user set becomes empty and it isn't seeding. Per-client operation queue (start/end of the same client serialized); per-torrent lock for open/close; cache eviction protects every torrent in the pool.
+- All existing per-session APIs (`playlist`, `segment`, `subtitle`, `status`, `reportProgress`, `directFile`, `file`, `end`) look up by sessionId; idle sweep checks every session independently.
+- Rolling: each torrent's window is the union of its sessions' windows (the controller already supports multiple readers — add per-session playhead windows). Memory budget: `memoryLimitMb` is the total; on every rolling open/close the per-torrent limit = total / open rolling torrents (applied to each hybrid store; spill beyond).
+- `maxTranscodes` (default 3, 1–10): starting a session whose chosen mode is `transcode` when that many transcode sessions already run (excluding the same client's session being replaced) → `TranscodeLimitError` (429 `{ error: 'transcode_limit', message }`); the web shows the message with a "Play original instead" hint when applicable.
+- `GET /api/torrents`: `active` becomes `sessions: Array<{ sessionId, clientName, tmdbId, title, mode, position, duration, torrentId }>` plus per-torrent live stats with `viewers` count (keep the response shape documented; update the web page).
+- Web: `clientId.ts` creates/persists a UUID in localStorage (`nstream.clientId`) and a name from the user agent (Tizen → "Samsung TV", else "<Browser> on <OS>"); sent on every start. Torrents page shows one card per session.
+- Tests: two clients different torrents both play (both HLS sessions alive); same client restart replaces only its own; two clients same torrent share one engine.open and independent HLS sessions; closing one leaves the torrent open for the other; idle sweep ends only the stale session; transcode cap (429) and replacement of own session not counted; memory budget split recomputed; eviction never removes a pooled torrent.
+
+- [ ] Steps: TDD; full suite, typecheck, build, tizen:build; commit `feat(playback): multiple simultaneous viewers`.
+
+---
+
+### Task 26: Background downloads (spec §16.2)
+
+**Files (expected):** `src/playback/downloads.ts` (new DownloadQueue), `src/db/index.ts` (migration 4: `downloads(torrent_id PK, tmdb_id, state TEXT, added_at, completed_at, error)`), `src/playback/manager.ts` (pool integration), `src/api/downloads.ts` (new), `src/api/browse.ts` + `src/api/movies.ts` (download badges), `src/settings/settings.ts` (+ `maxActiveDownloads` default 3), `web/src/pages/{Movie,Torrents,Settings}.tsx`, `web/src/components/Card.tsx`, tests.
+
+**Behaviour / interfaces:**
+- States: `queued` → `active` → `complete` (→ seeding) ; `paused`; `error` (message). `POST /api/downloads {tmdbId, torrentId}` (409 if already present; 507 `{error:'cache_full'}` if size > free cache space = cacheLimit − bytes of protected entries); `POST /api/downloads/:torrentId/pause|resume`; `DELETE /api/downloads/:torrentId?files=true|false`; `GET /api/downloads` → list with progress, speed, peers, eta, state.
+- At most `maxActiveDownloads` active (FIFO from queued); opening uses the torrent pool in full mode with user `download:<id>`; on completion → state complete, seeding flag set (existing seeding mechanics), pool user switches to `seed`.
+- Persisted; on startup queued/active/paused restored (active ones re-opened via the stored release download URL like seeding restore).
+- A viewer starting the same release shares the torrent (full mode wins over rolling for that torrent).
+- Badges: movie summaries/details get `download: { state, progress } | null`; Card shows "⬇ 45%" / "Downloaded"; Movie page "⬇ Download for later" (selected release) or the current state with pause/resume/remove.
+- Torrents page: "Downloads" section above sessions (progress bar, speed, peers, ETA, actions).
+- Tests: queue limit and FIFO promotion; pause/resume; remove with/without files; persistence + restore; cache_full; completion → seeding; viewer + download share one torrent; eviction never removes downloads.
+
+- [ ] Steps: TDD; integration test with the local seeder (download completes without a viewer, then seeds); full suite, typecheck, build, tizen:build; commit `feat: background downloads queue`.
+
+---
+
+### Task 27: TV player polish — stats panel, TV-only control cleanup, in-app trailer (user feedback 2026-10-12)
+
+**Behaviour:**
+- On the TV (`body.tv` / `isTizen()`): hide the player's top back arrow (Back key does it); hide volume/mute and fullscreen controls in every engine/mode (hls.js transcode included). Browser keeps all of them.
+- Stats panel ("nerd stats") rendered inside the controls overlay so it shows/hides with the bottom bar (same visibility/auto-hide logic); in the browser also toggled by the `i` key (persisted per device). Content (show "—" when unknown):
+  - Movie: title (year), release name.
+  - Playback: mode + reason, engine (AVPlay / hls.js), device name.
+  - Video: source codec, resolution, bit depth, HDR/DV, container, source average bitrate (file size ÷ duration); output: "original" or encoder (VideoToolbox/NVENC/CPU) + target bitrate/resolution.
+  - Audio: source codec/channels/language → output codec (copy/AAC/EAC3); active subtitle.
+  - Torrent: nCore seeders/leechers and availability, connected peers, ↓/↑ speed, file progress %, buffer ahead (s), rolling window + memory used (when rolling).
+  - Session: segments ready, encoder running/paused, last error.
+  Server: extend `SessionInfo` with a `media` summary (codecs, resolution, bitDepth, hdr/dv, container, avgBitrate, chosen audio/output, encoder + target bitrate) and `release` (name, seeders, leechers, size); extend `GET /api/sessions/:id/status` with buffer-ahead/segments/window/memory fields as available. Pure formatting helpers (bitrate/size/channel labels) unit-tested.
+- Trailer: the movie page "Trailer" opens an in-app modal with a YouTube embed (`https://www.youtube-nocookie.com/embed/<key>?autoplay=1&rel=0`) instead of navigating away; Back/Escape closes it and restores focus to the Trailer button; works on TV and browser. Add `https://www.youtube-nocookie.com` to whatever Tizen config is needed (config.xml `<access>` already allows `*` — verify) and keep the Host/Origin guards untouched (embed is client-side).
+- Files: `web/src/player/{Controls.tsx,StatsPanel.tsx,stats.ts}`, `web/src/pages/{Player,Movie}.tsx`, `web/src/components/TrailerModal.tsx`, `web/src/styles.css`, `src/playback/manager.ts` (+ types), `src/api/sessions.ts`, tests.
+
+- [ ] Steps: TDD pure helpers + server fields; UI; typecheck/tests/build/tizen:build; commit `feat(tv): player stats panel, TV control cleanup, in-app trailer`.

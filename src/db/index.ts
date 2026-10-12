@@ -49,6 +49,22 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE cache_entries ADD COLUMN seeding INTEGER NOT NULL DEFAULT 0;
   `,
+  // Background downloads (spec §16.2). Additive: v3 databases keep everything.
+  `
+  CREATE TABLE downloads (
+    torrent_id TEXT PRIMARY KEY,
+    tmdb_id INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    added_at INTEGER NOT NULL,
+    completed_at INTEGER,
+    error TEXT,
+    name TEXT,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    progress REAL NOT NULL DEFAULT 0,
+    queue_seq INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX downloads_tmdb ON downloads (tmdb_id);
+  `,
 ]
 
 export function openDb(file: string): Db {

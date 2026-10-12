@@ -28,7 +28,7 @@ type GetCb = (err: Error | null, buf?: Buffer) => void
  */
 export class HybridStore {
   readonly chunkLength: number
-  private readonly limit: number
+  private limit: number
   private readonly spillDir: string
   private readonly mem = new Map<number, Buffer>()
   /** Spilled chunk index → byte length (the file is complete once it is in this map). */
@@ -117,6 +117,14 @@ export class HybridStore {
   evict(index: number): Promise<void> {
     const onDisk = this.drop(index)
     return onDisk && !this.closed ? fs.promises.rm(this.file(index), { force: true }).catch(() => {}) : Promise.resolve()
+  }
+
+  /**
+   * Changes the RAM budget (the global memory limit is shared by every open rolling torrent).
+   * Applies to later puts: chunks already in memory stay there until they are evicted.
+   */
+  setMemoryLimit(bytes: number): void {
+    this.limit = Math.max(0, bytes)
   }
 
   stats(): HybridStoreStats {

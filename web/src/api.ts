@@ -1,24 +1,32 @@
 import { apiUrl } from './apiBase.ts'
+import { clientIdentity } from './clientId.ts'
 import type { CardMovie, Row } from '../../src/api/browse.ts'
 import type { ReleasesPayload } from '../../src/api/movies.ts'
 import type { TorrentsPayload } from '../../src/api/torrents.ts'
+import type { DownloadRowPayload } from '../../src/api/downloads.ts'
+import type { DownloadBadge, DownloadInfo, DownloadState } from '../../src/playback/downloads.ts'
 import type { Availability } from '../../src/library/availability.ts'
 import type { Progress } from '../../src/library/progress.ts'
-import type { ActiveTorrent, PlaybackStatus, SeedingTorrent, SessionInfo, StartRequest } from '../../src/playback/manager.ts'
+import type { ActiveSession, LiveTorrent, PlaybackStatus, SeedingTorrent, SessionInfo, StartRequest } from '../../src/playback/manager.ts'
 import type { StorageMode, StorageStats } from '../../src/torrent/engine.ts'
+import type { WindowInfo } from '../../src/torrent/rolling.ts'
 import type { Settings } from '../../src/settings/settings.ts'
 import type { MovieDetails } from '../../src/tmdb/client.ts'
 
-export type { CardMovie, Row, ReleasesPayload, Progress, PlaybackStatus, SessionInfo, Settings, MovieDetails, TorrentsPayload, ActiveTorrent, SeedingTorrent, StorageMode, StorageStats }
+export type { DownloadBadge, DownloadInfo, DownloadRowPayload, DownloadState }
+export type { CardMovie, Row, ReleasesPayload, Progress, PlaybackStatus, SessionInfo, Settings, MovieDetails, TorrentsPayload, ActiveSession, LiveTorrent, SeedingTorrent, StorageMode, StorageStats, WindowInfo, Availability }
 export type { Release } from '../../src/ncore/types.ts'
 export type { ReleaseGroup } from '../../src/ncore/ranking.ts'
 export type { AudioTrack, SubtitleTrack } from '../../src/transcode/probe.ts'
+export type { MediaSummary, OutputSummary, ReleaseSummary } from '../../src/playback/summary.ts'
+export type { Encoder } from '../../src/transcode/encoders.ts'
 
 export interface MoviePage {
   movie: MovieDetails
   releases: ReleasesPayload
   progress: Progress | null
   availability: Availability | null
+  download: DownloadBadge | null
 }
 
 export class ApiError extends Error {
@@ -62,7 +70,8 @@ export const api = {
   movie: (id: number) => request<MoviePage>('GET', `/api/movies/${id}`),
   refreshReleases: (id: number) => request<ReleasesPayload>('GET', `/api/movies/${id}/releases`),
   setWatched: (id: number, watched: boolean) => request<Progress>('POST', `/api/movies/${id}/watched`, { watched }),
-  startSession: (req: StartRequest) => request<SessionInfo>('POST', '/api/sessions', req),
+  /** Sends this client's id/name: the server replaces only this client's previous session. */
+  startSession: (req: Omit<StartRequest, 'clientId' | 'clientName'>) => request<SessionInfo>('POST', '/api/sessions', { ...req, ...clientIdentity() }),
   sessionStatus: (id: string) => request<PlaybackStatus>('GET', `/api/sessions/${id}/status`),
   /** `keepalive`: the final report on leaving the player, so it survives page teardown. */
   reportProgress: (id: string, position: number, duration: number, keepalive = false) =>
@@ -74,4 +83,12 @@ export const api = {
   deleteTorrent: (torrentId: string) => request<{ ok: true }>('DELETE', `/api/torrents/${encodeURIComponent(torrentId)}`),
   setSeeding: (torrentId: string, enabled: boolean) =>
     request<{ ok: true }>('POST', `/api/torrents/${encodeURIComponent(torrentId)}/seeding`, { enabled }),
+  downloads: () => request<DownloadRowPayload[]>('GET', '/api/downloads'),
+  /** 409 `exists`; 507 `cache_full` (message says how much space is free). */
+  addDownload: (tmdbId: number, torrentId: string) => request<DownloadInfo>('POST', '/api/downloads', { tmdbId, torrentId }),
+  pauseDownload: (torrentId: string) => request<{ ok: true }>('POST', `/api/downloads/${encodeURIComponent(torrentId)}/pause`),
+  resumeDownload: (torrentId: string) => request<{ ok: true }>('POST', `/api/downloads/${encodeURIComponent(torrentId)}/resume`),
+  /** `files`: delete the downloaded files too (409 `active` while someone watches it). */
+  removeDownload: (torrentId: string, files: boolean) =>
+    request<{ ok: true }>('DELETE', `/api/downloads/${encodeURIComponent(torrentId)}?files=${files}`),
 }

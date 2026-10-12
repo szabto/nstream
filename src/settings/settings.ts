@@ -9,7 +9,7 @@ export interface Settings {
   cacheLimitGb: number
   showAllReleases: boolean
   ncoreUser: string | null
-  /** Rolling mode: RAM for the piece window before it spills to a temp disk store. */
+  /** Rolling mode: RAM for the piece windows (a total, split evenly over open rolling torrents) before they spill to a temp disk store. */
   memoryLimitMb: number
   readAheadSec: number
   keepBehindSec: number
@@ -17,6 +17,10 @@ export interface Settings {
   storageMode: StorageMode
   /** Global upload limit in kbit/s; 0 = unlimited. */
   uploadLimitKbps: number
+  /** Concurrent transcoding sessions (direct play / remux don't count); one more fails with `transcode_limit`. */
+  maxTranscodes: number
+  /** Background downloads running at once; the rest wait in the queue (FIFO). */
+  maxActiveDownloads: number
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -31,6 +35,8 @@ export const DEFAULT_SETTINGS: Settings = {
   keepBehindSec: 60,
   storageMode: 'rolling',
   uploadLimitKbps: 0,
+  maxTranscodes: 3,
+  maxActiveDownloads: 3,
 }
 
 /** kbit/s → bytes/s for the torrent client's throttle (0 stays 0 = unlimited). */

@@ -32,3 +32,19 @@ export class NotFoundError extends Error {
     this.name = 'NotFoundError'
   }
 }
+
+/** Starting one more transcode would exceed `maxTranscodes` (HTTP 429 `transcode_limit`). */
+export class TranscodeLimitError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'TranscodeLimitError'
+  }
+}
+
+/** A background download would not fit in the cache (HTTP 507 `cache_full`). */
+export class CacheFullError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'CacheFullError'
+  }
+}

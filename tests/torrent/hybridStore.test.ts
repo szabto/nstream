@@ -70,6 +70,20 @@ describe('HybridStore', () => {
     store.evict(99) // unknown: no-op
   })
 
+  it('setMemoryLimit() changes where later chunks go; chunks already in memory stay', async () => {
+    const { store } = mk(2 * CL)
+    await put(store, 0, chunk(1))
+    await put(store, 1, chunk(2))
+    store.setMemoryLimit(CL)
+    expect(store.stats().memoryLimitBytes).toBe(CL)
+    await put(store, 2, chunk(3))
+    expect(store.stats()).toMatchObject({ memoryChunks: 2, spilledChunks: 1 })
+    store.setMemoryLimit(4 * CL)
+    await put(store, 3, chunk(4))
+    expect(store.stats()).toMatchObject({ memoryChunks: 3, spilledChunks: 1 })
+    expect((await get(store, 2)).equals(chunk(3))).toBe(true)
+  })
+
   it('re-putting an index replaces it without double counting', async () => {
     const { store } = mk(2 * CL)
     await put(store, 0, chunk(1))

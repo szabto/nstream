@@ -13,6 +13,7 @@ import { ReleaseService } from './library/releases.ts'
 import { TorrentEngine } from './torrent/engine.ts'
 import { CacheIndex } from './playback/cacheIndex.ts'
 import { PlaybackManager } from './playback/manager.ts'
+import { DownloadStore } from './playback/downloads.ts'
 
 const fatal = (err: unknown): never => {
   console.error(`nStream cannot start: ${err instanceof Error ? err.message : String(err)}`)
@@ -65,6 +66,7 @@ const manager = new PlaybackManager({
   engine,
   progress,
   cache,
+  downloadStore: new DownloadStore(db),
   hlsDir: config.hlsDir,
   internalBaseUrl: `http://127.0.0.1:${config.port}`,
   getSettings: () => settings.get(),
@@ -72,22 +74,31 @@ const manager = new PlaybackManager({
 })
 const app = buildApp({
   config,
-  setup: { settings, secrets, ncore, tmdb, db, onSettingsChanged: (s) => engine.setUploadLimit(uploadLimitBytesPerSec(s)) },
+  setup: { settings, secrets, ncore, tmdb, db, onSettingsChanged: (s) => {
+    engine.setUploadLimit(uploadLimitBytesPerSec(s))
+    manager.downloads.pump() // maxActiveDownloads may have grown
+  } },
   browse: { tmdb, progress, history, db, getLang: () => settings.get().lang },
   movies: { tmdb, releases, progress, db, getPrefs },
   playback: { manager },
   torrents: { manager, cache, getSettings: () => settings.get(), tmdb },
+  downloads: { downloads: manager.downloads, tmdb },
 })
 
 setInterval(() => {
   manager.sweepIdle().catch((err: unknown) => app.log.error({ err: errText(err) }, 'idle sweep failed'))
 }, 30_000).unref()
+// Background downloads: persist progress, complete finished ones (→ seeding), start queued ones.
+setInterval(() => {
+  manager.downloads.tick().catch((err: unknown) => app.log.error({ err: errText(err) }, 'download tick failed'))
+}, 5_000).unref()
 
 app.log.info({ encoder: encoderProbe.profile, secretStore: secretStore.kind }, 'transcode encoder / secret store')
 if (encoderProbe.warning) app.log.warn(encoderProbe.warning)
 await app.listen({ port: config.port, host: config.host })
 // Full-mode torrents keep seeding across restarts (needs nCore for the .torrent; runs in the background).
-void manager.restoreSeeding()
+// Then the background downloads (a complete one is already seeding by then).
+void manager.restoreSeeding().then(() => manager.restoreDownloads())
 
 const shutdown = async () => {
   await manager.shutdown()

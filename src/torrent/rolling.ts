@@ -47,6 +47,8 @@ export interface Reader {
  */
 const UNKNOWN_BITRATE_AHEAD_PIECES = 4
 
+const DEFAULT_OWNER = 'default'
+
 interface ReaderState {
   cursor: number
   end: number
@@ -54,7 +56,7 @@ interface ReaderState {
 
 /**
  * Rolling-buffer policy for one video file. What is *selected* (fetched) is the pinned head/tail,
- * the playhead's fetch window and every open reader's [cursor, cursor + read-ahead] (capped at the
+ * every owner's (viewer's) playhead fetch window and every open reader's [cursor, cursor + read-ahead] (capped at the
  * reader's range end). What is *kept* additionally includes the keep-behind part of the playhead
  * window. Every stored, verified video piece outside the kept set is evicted from the store and
  * cleared from the bitfield, so it is re-fetched if it is needed again.
@@ -73,7 +75,8 @@ export class RollingController {
   private readonly last: number
   private selected: Uint8Array
   private kept: Uint8Array
-  private position: number | null = null
+  /** Playhead per owner (a playback session); the windows are united. Insertion order = recency. */
+  private readonly positions = new Map<string, number>()
   private duration = 0
   private readonly readers = new Set<ReaderState>()
   private sweepQueued = false
@@ -92,10 +95,18 @@ export class RollingController {
     this.apply()
   }
 
-  setWindow(positionSec: number, durationSec: number): void {
+  /** Moves `owner`'s playhead window (each viewer of a shared torrent has its own). */
+  setWindow(positionSec: number, durationSec: number, owner: string = DEFAULT_OWNER): void {
     if (this.destroyed) return
-    this.position = positionSec
+    this.positions.delete(owner) // re-insert: the most recently moved window is last
+    this.positions.set(owner, positionSec)
     this.duration = durationSec
+    this.apply()
+  }
+
+  /** Drops `owner`'s window (its session ended); pieces only it kept become evictable. */
+  clearWindow(owner: string): void {
+    if (this.destroyed || !this.positions.delete(owner)) return
     this.apply()
   }
 
@@ -116,9 +127,11 @@ export class RollingController {
     }
   }
 
-  windowInfo(): WindowInfo | null {
-    if (this.position === null || !(this.duration > 0)) return null
-    const p = Math.min(this.duration, Math.max(0, this.position))
+  /** `owner`'s window in seconds; without an owner, the most recently moved one. */
+  windowInfo(owner?: string): WindowInfo | null {
+    const position = owner === undefined ? [...this.positions.values()].at(-1) : this.positions.get(owner)
+    if (position === undefined || !(this.duration > 0)) return null
+    const p = Math.min(this.duration, Math.max(0, position))
     return {
       fromSec: Math.max(0, p - this.o.keepBehindSec),
       playheadSec: p,
@@ -154,9 +167,9 @@ export class RollingController {
     const h = Math.max(1, this.o.headTailPieces)
     mark(want, this.first, this.first + h - 1)
     mark(want, this.last - h + 1, this.last)
-    if (this.position !== null) {
+    for (const position of this.positions.values()) {
       const w = windowPieces({
-        positionSec: this.position,
+        positionSec: position,
         durationSec: this.duration,
         fileOffset: this.o.fileOffset,
         fileLength: this.o.fileLength,

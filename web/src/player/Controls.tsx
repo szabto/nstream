@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import type { AudioTrack, ReleaseGroup, SessionInfo, SubtitleTrack } from '../api.ts'
 import { formatClock } from '../format.ts'
 import { releaseChips } from '../releaseLabel.ts'
@@ -31,6 +32,13 @@ interface Props {
   onQuality: (torrentId: string) => void
   onAudio: (index: number) => void
   onSubtitle: (id: string | null) => void
+  /**
+   * Samsung TV app: no on-screen Back (the remote has one), no volume (the remote's volume keys
+   * drive the TV) and no fullscreen (the app is always full screen) — whatever the engine.
+   */
+  tv: boolean
+  /** Stats panel, shown and hidden together with the controls (not while a panel is open). */
+  stats?: ReactNode
 }
 
 export function Controls(p: Props) {
@@ -82,10 +90,12 @@ export function Controls(p: Props) {
   return (
     <div className={`controls ${p.visible || paused || panel ? 'is-visible' : ''}`} onClick={(e) => e.stopPropagation()}>
       <div className="controls__top">
-        <button className="icon-btn" onClick={p.onBack} aria-label="Back">←</button>
+        {!p.tv && <button className="icon-btn" onClick={p.onBack} aria-label="Back">←</button>}
         <span className="controls__title">{p.title}</span>
         <span className={`mode-badge mode-badge--${p.mode}`} title={p.modeReason}>{modeLabel(p.mode, p.audioMode)}</span>
       </div>
+
+      {!panel && p.stats}
 
       <div className="controls__bottom">
         <div className="scrub">
@@ -97,7 +107,7 @@ export function Controls(p: Props) {
           <button className="icon-btn" data-play-pause onClick={() => (paused ? media?.play() : media?.pause())} aria-label={paused ? 'Play' : 'Pause'}>{paused ? '▶' : '❚❚'}</button>
           <button className="icon-btn" onClick={() => seek(time - 10)} aria-label="Back 10 seconds">↺10</button>
           <button className="icon-btn" onClick={() => seek(time + 10)} aria-label="Forward 10 seconds">10↻</button>
-          {media?.canVolume !== false && (
+          {!p.tv && media?.canVolume !== false && (
             <>
               <button className="icon-btn" onClick={() => media?.setMuted(!muted)} aria-label="Mute">{muted || volume === 0 ? '🔇' : '🔊'}</button>
               <input className="volume" type="range" min={0} max={1} step={0.05} value={muted ? 0 : volume} aria-label="Volume"
@@ -110,7 +120,7 @@ export function Controls(p: Props) {
             onClick={(e) => { openerRef.current = e.currentTarget; setPanel(panel === 'quality' ? null : 'quality') }}>Quality</button>
           <button className="icon-btn" data-panel-toggle="tracks"
             onClick={(e) => { openerRef.current = e.currentTarget; setPanel(panel === 'tracks' ? null : 'tracks') }}>Audio &amp; Subtitles</button>
-          <button className="icon-btn" onClick={p.onFullscreen} aria-label="Fullscreen">⛶</button>
+          {!p.tv && <button className="icon-btn" onClick={p.onFullscreen} aria-label="Fullscreen">⛶</button>}
         </div>
       </div>
 

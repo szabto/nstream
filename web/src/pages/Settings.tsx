@@ -20,7 +20,8 @@ export function Settings() {
   useEffect(() => {
     api.settings().then(setS).catch(() => {})
     api.torrents().then((t) => {
-      const a = t.active
+      // Something playing now (the first one, when several viewers watch).
+      const a = t.torrents[0]
       const mbps = a ? releaseMbps(a.sizeBytes, a.durationSec) : null
       if (a && mbps) setCurrent({ name: a.title ?? a.name ?? 'Now playing', mbps })
     }).catch(() => {})
@@ -43,7 +44,7 @@ export function Settings() {
     ...BITRATE_PRESETS.map((p) => ({ label: `${p.label} (${p.mbps} Mbit/s)`, mbps: p.mbps })),
     ...(current ? [{ label: `${current.name} (${current.mbps.toFixed(1)} Mbit/s)`, mbps: current.mbps }] : []),
   ]
-  const intField = (key: 'memoryLimitMb' | 'readAheadSec' | 'keepBehindSec' | 'uploadLimitKbps') => ({
+  const intField = (key: 'memoryLimitMb' | 'readAheadSec' | 'keepBehindSec' | 'uploadLimitKbps' | 'maxTranscodes' | 'maxActiveDownloads') => ({
     defaultValue: s[key],
     onBlur: (e: FocusEvent<HTMLInputElement>) => {
       const v = Math.round(Number(e.target.value))
@@ -81,6 +82,12 @@ export function Settings() {
             <option value="SD">SD</option>
           </select>
         </label>
+        <label>Simultaneous transcodes (1–10)
+          <input type="number" min={1} max={10} {...intField('maxTranscodes')} />
+        </label>
+        <p className="muted settings__hint">
+          How many viewers may watch a transcoded stream at the same time; original-quality and remuxed playback don't count.
+        </p>
         <label className="toggle">
           <input type="checkbox" checked={s.showAllReleases} onChange={(e) => save({ showAllReleases: e.target.checked })} />
           <span>Show extras / 3D releases</span>
@@ -99,12 +106,12 @@ export function Settings() {
             ? 'Only a window around the playhead is downloaded and kept in memory (spilling to a temp file when it overflows); nothing stays on disk afterwards. The movie page can still download & seed a single film.'
             : 'Every movie downloads completely into the disk cache and keeps seeding while the server runs (pause it on the Torrents page).'}
         </p>
-        <label>Memory limit (MB)
+        <label>Memory limit (MB, shared by everyone streaming through memory)
           <input type="number" min={128} max={65536} step={128} {...intField('memoryLimitMb')}
             onChange={(e) => setMemDraft(Number(e.target.value) || null)} />
         </label>
         <table className="settings__capacity">
-          <caption className="muted">The memory window holds about</caption>
+          <caption className="muted">The memory window holds about (split evenly when several movies stream at once)</caption>
           <tbody>
             {capacityRows.map((r) => (
               <tr key={r.label}><td>{r.label}</td><td>{formatMinutes(capacityMinutes(memMb, r.mbps))}</td></tr>
@@ -126,6 +133,12 @@ export function Settings() {
         <label>Cache limit (GB)
           <input type="number" min={5} max={10000} defaultValue={s.cacheLimitGb} onBlur={(e) => save({ cacheLimitGb: Number(e.target.value) })} />
         </label>
+        <label>Simultaneous background downloads (1–10)
+          <input type="number" min={1} max={10} {...intField('maxActiveDownloads')} />
+        </label>
+        <p className="muted settings__hint">
+          “Download for later” downloads run this many at a time; the rest wait in the queue. Downloads, and what is seeding, are never evicted from the cache.
+        </p>
         <button className="btn" onClick={async () => setNote(`Removed ${(await api.clearCache()).removed.length} cached torrents`)}>Clear cache</button>
       </section>
       <section>

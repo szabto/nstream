@@ -35,6 +35,8 @@ const startSchema = {
       caps: capsSchema,
       forceTranscode: { type: 'boolean' },
       storageMode: { type: 'string', enum: ['rolling', 'full'] },
+      clientId: { type: 'string', minLength: 1, maxLength: 64 },
+      clientName: { type: 'string', maxLength: 80 },
     },
   },
 } as const

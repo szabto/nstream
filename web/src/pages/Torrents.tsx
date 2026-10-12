@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react'
 import { ApiError, api } from '../api.ts'
-import type { StorageStats, TorrentsPayload } from '../api.ts'
-import { formatBytes, formatRelative, formatSpeed } from '../format.ts'
+import type { DownloadRowPayload, TorrentsPayload, WindowInfo } from '../api.ts'
+import { downloadStateText, formatEta } from '../downloadLabel.ts'
+import { formatBytes, formatClock, formatRelative, formatSpeed } from '../format.ts'
 import { useAutoFocus } from '../nav/useAutoFocus.ts'
 
 const POLL_MS = 2000
 
-/** Behind / playhead / ahead of the rolling memory window, over the whole file. */
-function WindowBar({ storage }: { storage: StorageStats }) {
-  const w = storage.window
+const MODE_LABEL = { direct: 'Original', remux: 'Remux', transcode: 'Transcoded' } as const
+
+/** Behind / playhead / ahead of a session's rolling memory window, over the whole file. */
+function WindowBar({ window: w }: { window: WindowInfo | null }) {
   if (!w || w.durationSec <= 0) return null
   const pct = (sec: number) => `${Math.min(100, Math.max(0, (sec / w.durationSec) * 100))}%`
   return (
@@ -20,14 +22,88 @@ function WindowBar({ storage }: { storage: StorageStats }) {
   )
 }
 
-export function Torrents() {
-  const [data, setData] = useState<TorrentsPayload | null>(null)
+/** Background downloads (queued / downloading / paused / complete): progress, speed, peers, ETA, actions. */
+function Downloads({ rows, onChanged }: { rows: DownloadRowPayload[]; onChanged: () => void }) {
   const [confirmId, setConfirmId] = useState<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
+  const run = async (fn: () => Promise<unknown>, failed: string) => {
+    setConfirmId(null)
+    try {
+      await fn()
+      setNote(null)
+    } catch (err) {
+      setNote(err instanceof ApiError && err.code === 'active' ? 'Someone is watching it: its files can’t be deleted now.' : failed)
+    }
+    onChanged()
+  }
+  const deleteFiles = (id: string) => {
+    if (confirmId !== id) return setConfirmId(id)
+    void run(() => api.removeDownload(id, true), 'Could not delete that download.')
+  }
+  return (
+    <section className="torrents__section">
+      <h2>Downloads</h2>
+      {rows.length === 0 && <p className="muted">No downloads. Use “⬇ Download for later” on a movie.</p>}
+      {rows.map((d) => (
+        <div className="torrent-card download-card" key={d.torrentId}>
+          <div className="torrent-card__head">
+            <h3>{d.title ?? d.name ?? `Torrent ${d.torrentId}`}</h3>
+            <span className="muted">{downloadStateText(d)}</span>
+          </div>
+          {d.name && d.name !== d.title && <p className="muted torrent-card__release">{d.name}</p>}
+          <div className="bar"><span style={{ width: `${Math.min(100, d.progress * 100)}%` }} /></div>
+          <div className="torrent-card__stats">
+            <span className="muted">{formatBytes(d.sizeBytes)} · {(d.progress * 100).toFixed(1)}%</span>
+            {d.state === 'active' && !d.waiting && (
+              <>
+                <span>↓ {formatSpeed(d.downloadSpeed)}</span>
+                <span>{d.peers} peers</span>
+                <span>ETA {formatEta(d.etaSec)}</span>
+              </>
+            )}
+            {d.state === 'complete' && <span>↑ {formatSpeed(d.uploadSpeed)} · {d.peers} peers</span>}
+            {d.error && <span className="warn">{d.error}</span>}
+            {d.lastError && (
+              <span className="warn">
+                Retrying{d.retryAt ? ` at ${new Date(d.retryAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''} · {d.lastError}
+              </span>
+            )}
+          </div>
+          <div className="torrents__actions">
+            {(d.state === 'active' || d.state === 'queued') && (
+              <button className="btn" onClick={() => void run(() => api.pauseDownload(d.torrentId), 'Could not pause.')}>Pause</button>
+            )}
+            {(d.state === 'paused' || d.state === 'error') && (
+              <button className="btn" onClick={() => void run(() => api.resumeDownload(d.torrentId), 'Could not resume.')}>Resume</button>
+            )}
+            <button className="btn" title={d.state === 'complete' ? 'Forget the download; the files stay and keep seeding' : 'Stop downloading; the files downloaded so far stay in the cache'}
+              onClick={() => void run(() => api.removeDownload(d.torrentId, false), 'Could not remove that download.')}>
+              Remove
+            </button>
+            <button className="btn" onClick={() => deleteFiles(d.torrentId)} onBlur={() => setConfirmId(null)}>
+              {confirmId === d.torrentId ? 'Confirm?' : 'Delete files'}
+            </button>
+          </div>
+        </div>
+      ))}
+      {note && <p className="muted">{note}</p>}
+    </section>
+  )
+}
+
+export function Torrents() {
+  const [data, setData] = useState<TorrentsPayload | null>(null)
+  const [downloads, setDownloads] = useState<DownloadRowPayload[]>([])
+  const [confirmId, setConfirmId] = useState<string | null>(null)
+  const [note, setNote] = useState<string | null>(null)
+  const pollDownloads = () => api.downloads().then(setDownloads).catch(() => {})
 
   useEffect(() => {
     let timer: ReturnType<typeof setInterval> | null = null
-    const poll = () => api.torrents().then(setData).catch(() => {})
+    const poll = () => {
+      api.torrents().then(setData).catch(() => {})
+      void pollDownloads()
+    }
     const start = () => {
       poll()
       timer = setInterval(poll, POLL_MS)
@@ -77,51 +153,70 @@ export function Torrents() {
   useAutoFocus([!!data])
 
   if (!data) return <main className="page torrents" />
-  const { active, seeding, cached, cache } = data
+  const { sessions, torrents, seeding, cached, cache } = data
+  const torrentById = new Map(torrents.map((t) => [t.torrentId, t]))
   const usedPct = cache.limitBytes > 0 ? Math.min(100, (cache.usedBytes / cache.limitBytes) * 100) : 0
 
   return (
     <main className="page torrents">
       <h1>Torrents</h1>
 
+      <Downloads rows={downloads} onChanged={() => {
+        void pollDownloads()
+        api.torrents().then(setData).catch(() => {})
+      }} />
+
       <section className="torrents__section">
         <h2>Now playing</h2>
-        {!active && <p className="muted">Nothing is playing right now.</p>}
-        {active && (
-          <div className="torrent-card">
-            <div className="torrent-card__head">
-              <h3>{active.title ?? active.name ?? `Torrent ${active.torrentId}`}</h3>
-              <span className="muted">{formatBytes(active.sizeBytes)} · {(active.progress * 100).toFixed(1)}%</span>
-            </div>
-            {active.name && active.name !== active.title && <p className="muted torrent-card__release">{active.name}</p>}
-            <div className="piece-bar" title="Pieces of the video file present on disk">
-              {active.pieceMap.map((v, i) => (
-                <span key={i} style={{ opacity: Math.max(v, 0.08) }} />
-              ))}
-            </div>
-            <div className="torrent-card__stats">
-              <span>↓ {formatSpeed(active.downloadSpeed)}</span>
-              <span>↑ {formatSpeed(active.uploadSpeed)}</span>
-              <span>{active.peers} peers</span>
-              <span className="muted">session ↓ {formatBytes(active.downloaded)} · ↑ {formatBytes(active.uploaded)}</span>
-              <span className="muted">lifetime ratio {active.ratio.toFixed(2)}</span>
-            </div>
-            {active.storage.mode === 'rolling' ? (
-              <>
-                <WindowBar storage={active.storage} />
-                <p className="muted torrent-card__storage">
-                  Memory window · {formatBytes(active.storage.memoryBytes)} / {formatBytes(active.storage.memoryLimitBytes)} in RAM
-                  {active.storage.spilledBytes > 0 && ` · ${formatBytes(active.storage.spilledBytes)} spilled to disk`}
+        {sessions.length === 0 && <p className="muted">Nothing is playing right now.</p>}
+        {sessions.map((s) => {
+          const t = torrentById.get(s.torrentId)
+          return (
+            <div className="torrent-card" key={s.sessionId}>
+              <div className="torrent-card__head">
+                <h3>{s.title ?? t?.name ?? `Torrent ${s.torrentId}`}</h3>
+                <span className="muted">
+                  {s.clientName} · {s.mode ? MODE_LABEL[s.mode] : 'Starting'}
+                  {s.duration > 0 && ` · ${formatClock(s.position)} / ${formatClock(s.duration)}`}
+                </span>
+              </div>
+              {t?.name && t.name !== s.title && <p className="muted torrent-card__release">{t.name}</p>}
+              {t && (
+                <>
+                  <div className="piece-bar" title="Pieces of the video file present">
+                    {t.pieceMap.map((v, i) => (
+                      <span key={i} style={{ opacity: Math.max(v, 0.08) }} />
+                    ))}
+                  </div>
+                  <div className="torrent-card__stats">
+                    <span>↓ {formatSpeed(t.downloadSpeed)}</span>
+                    <span>↑ {formatSpeed(t.uploadSpeed)}</span>
+                    <span>{t.peers} peers</span>
+                    <span className="muted">{formatBytes(t.sizeBytes)} · {(t.progress * 100).toFixed(1)}%</span>
+                    <span className="muted">lifetime ratio {t.ratio.toFixed(2)}</span>
+                    {t.viewers > 1 && <span className="torrent-card__shared">Shared torrent · {t.viewers} viewers</span>}
+                  </div>
+                  {t.storage.mode === 'rolling' ? (
+                    <>
+                      <WindowBar window={s.window} />
+                      <p className="muted torrent-card__storage">
+                        Memory window · {formatBytes(t.storage.memoryBytes)} / {formatBytes(t.storage.memoryLimitBytes)} in RAM
+                        {t.storage.spilledBytes > 0 && ` · ${formatBytes(t.storage.spilledBytes)} spilled to disk`}
+                      </p>
+                    </>
+                  ) : (
+                    <p className="muted torrent-card__storage">Full download to the disk cache{t.seeding ? ' · keeps seeding' : ''}</p>
+                  )}
+                </>
+              )}
+              {s.mode !== 'direct' && (
+                <p className="muted torrent-card__transcoder">
+                  {s.encoding ? 'Encoding' : s.paused ? 'Paused' : 'Idle'} · {s.segmentsDone} segment{s.segmentsDone === 1 ? '' : 's'} ready
                 </p>
-              </>
-            ) : (
-              <p className="muted torrent-card__storage">Full download to the disk cache{active.seeding ? ' · keeps seeding' : ''}</p>
-            )}
-            <p className="muted torrent-card__transcoder">
-              {active.encoding ? 'Encoding' : active.paused ? 'Paused' : 'Idle'} · {active.segmentsDone} segment{active.segmentsDone === 1 ? '' : 's'} ready
-            </p>
-          </div>
-        )}
+              )}
+            </div>
+          )
+        })}
       </section>
 
       <section className="torrents__section">

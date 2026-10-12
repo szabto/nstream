@@ -245,6 +245,24 @@ describe('TorrentEngine storage modes with a local seeder', () => {
     expect(fs.existsSync(path.join(root, 'data', 'roll'))).toBe(false)
   }, 30_000)
 
+  it('rolling: per-viewer windows (setWindow owner / clearWindow / windowInfo) and a live memory limit', async () => {
+    const t = await engine.open(seeded.torrentFile, 'roll2', { mode: 'rolling', memoryLimitBytes: 4 * PIECE, readAheadSec: 4, keepBehindSec: 2 })
+    try {
+      t.setWindow(10, 80, 's1')
+      t.setWindow(60, 80, 's2')
+      expect(t.windowInfo('s1')).toMatchObject({ playheadSec: 10 })
+      expect(t.windowInfo('s2')).toMatchObject({ playheadSec: 60 })
+      expect(t.stats().storage.window).toMatchObject({ playheadSec: 60 })
+      t.clearWindow('s2')
+      expect(t.windowInfo('s2')).toBeNull()
+      expect(t.stats().storage.memoryLimitBytes).toBe(4 * PIECE)
+      t.setMemoryLimit(2 * PIECE)
+      expect(t.stats().storage.memoryLimitBytes).toBe(2 * PIECE)
+    } finally {
+      await engine.close('roll2')
+    }
+  })
+
   it('full: the whole file downloads without any reads and is then seeded to another peer', async () => {
     const t = await engine.open(seeded.torrentFile, 'full', { mode: 'full' })
     expect(t.mode).toBe('full')

@@ -2,13 +2,12 @@ import { describe, it, expect, vi } from 'vitest'
 import Fastify from 'fastify'
 import { registerTorrentRoutes } from '../../src/api/torrents.ts'
 import type { TorrentsDeps } from '../../src/api/torrents.ts'
-import type { ActiveTorrent, SeedingTorrent } from '../../src/playback/manager.ts'
+import type { ActiveSession, LiveTorrent, SeedingTorrent } from '../../src/playback/manager.ts'
 import type { CacheEntry } from '../../src/playback/cacheIndex.ts'
 import type { MovieDetails } from '../../src/tmdb/client.ts'
 
-function activeTorrent(overrides: Partial<ActiveTorrent> = {}): ActiveTorrent {
+function liveTorrent(overrides: Partial<LiveTorrent> = {}): LiveTorrent {
   return {
-    sessionId: 's1',
     torrentId: '42',
     tmdbId: 603,
     name: 'Movie.2020.1080p',
@@ -23,12 +22,27 @@ function activeTorrent(overrides: Partial<ActiveTorrent> = {}): ActiveTorrent {
     lifetimeDownloaded: 400,
     lifetimeUploaded: 40,
     ratio: 0.1,
-    encoding: true,
-    paused: false,
-    segmentsDone: 10,
     durationSec: 6000,
     storage: { mode: 'rolling', memoryBytes: 100, memoryLimitBytes: 1000, spilledBytes: 0, window: { fromSec: 10, playheadSec: 70, toSec: 130, durationSec: 6000 } },
     seeding: false,
+    viewers: 1,
+    ...overrides,
+  }
+}
+
+function session(overrides: Partial<ActiveSession> = {}): ActiveSession {
+  return {
+    sessionId: 's1',
+    clientName: 'Samsung TV',
+    tmdbId: 603,
+    torrentId: '42',
+    mode: 'direct',
+    position: 70,
+    duration: 6000,
+    encoding: false,
+    paused: false,
+    segmentsDone: 0,
+    window: { fromSec: 10, playheadSec: 70, toSec: 130, durationSec: 6000 },
     ...overrides,
   }
 }
@@ -70,7 +84,8 @@ function fakeDetails(id: number, title: string): MovieDetails {
 
 function setup(
   opts: {
-    active?: ActiveTorrent | null
+    sessions?: ActiveSession[]
+    live?: LiveTorrent[]
     cached?: CacheEntry[]
     removeResult?: 'removed' | 'active' | 'not_found'
     liveDiskUsage?: { torrentId: string; bytes: number }[]
@@ -79,7 +94,8 @@ function setup(
   } = {},
 ) {
   const manager: TorrentsDeps['manager'] = {
-    activeTorrent: vi.fn(() => opts.active ?? null),
+    sessions: vi.fn(() => opts.sessions ?? []),
+    liveTorrents: vi.fn(() => opts.live ?? []),
     removeCached: vi.fn(async () => opts.removeResult ?? 'removed'),
     liveDiskUsage: vi.fn(async () => opts.liveDiskUsage ?? []),
     seedingTorrents: vi.fn(() => opts.seeding ?? []),
@@ -102,20 +118,33 @@ describe('torrents API', () => {
   it('GET /api/torrents: empty state', async () => {
     const { app } = setup()
     const body = (await app.inject('/api/torrents')).json()
-    expect(body).toEqual({ active: null, seeding: [], cached: [], cache: { usedBytes: 0, limitBytes: 100 * 1024 ** 3 }, uploadLimitKbps: 0 })
+    expect(body).toEqual({ sessions: [], torrents: [], seeding: [], cached: [], cache: { usedBytes: 0, limitBytes: 100 * 1024 ** 3 }, uploadLimitKbps: 0 })
   })
 
-  it('GET /api/torrents: active + cached shape, ratio math, title lookup, sorted by lastAccess desc, path never leaked', async () => {
-    const active = activeTorrent()
+  it('GET /api/torrents: one entry per session, shared torrents with their viewer count, titles', async () => {
+    const sessions = [session(), session({ sessionId: 's2', clientName: 'Chrome on Mac', mode: 'transcode', position: 1200 }), session({ sessionId: 's3', tmdbId: 11, torrentId: '7' })]
+    const live = [liveTorrent({ viewers: 2 }), liveTorrent({ torrentId: '7', tmdbId: 11, viewers: 1 })]
+    const { app } = setup({ sessions, live })
+    const body = (await app.inject('/api/torrents')).json()
+    expect(body.sessions).toEqual([
+      { ...sessions[0], title: 'Title 603' },
+      { ...sessions[1], title: 'Title 603' },
+      { ...sessions[2], title: 'Title 11' },
+    ])
+    expect(body.torrents.map((t: LiveTorrent & { title: string }) => [t.torrentId, t.viewers, t.title])).toEqual([['42', 2, 'Title 603'], ['7', 1, 'Title 11']])
+  })
+
+  it('GET /api/torrents: cached shape, ratio math, title lookup, sorted by lastAccess desc, path never leaked; rows being played are active', async () => {
+    const live = [liveTorrent()]
     const cached = [
       cacheEntry({ torrentId: '7', tmdbId: 11, downloadedBytes: 1000, uploadedBytes: 250, lastAccess: 50 }),
       cacheEntry({ torrentId: '42', tmdbId: 603, downloadedBytes: 400, uploadedBytes: 40, lastAccess: 200 }),
     ]
-    const { app } = setup({ active, cached })
+    const { app } = setup({ sessions: [session()], live, cached })
     const body = (await app.inject('/api/torrents')).json()
 
-    expect(body.active).toMatchObject({ torrentId: '42', tmdbId: 603, title: 'Title 603' })
-    expect(Object.prototype.hasOwnProperty.call(body.active, 'path')).toBe(false)
+    expect(body.torrents[0]).toMatchObject({ torrentId: '42', tmdbId: 603, title: 'Title 603' })
+    expect(Object.prototype.hasOwnProperty.call(body.torrents[0], 'path')).toBe(false)
 
     expect(body.cached.map((c: { torrentId: string }) => c.torrentId)).toEqual(['42', '7'])
     const row7 = body.cached.find((c: { torrentId: string }) => c.torrentId === '7')
@@ -143,12 +172,12 @@ describe('torrents API', () => {
   })
 
   it('GET /api/torrents: uses live disk usage for the active torrent row and in usedBytes, not the stale cache_entries.bytes', async () => {
-    const active = activeTorrent({ torrentId: '42' })
+    const live = [liveTorrent({ torrentId: '42' })]
     const cached = [
       cacheEntry({ torrentId: '42', bytes: 0, lastAccess: 200 }), // stale: end() hasn't run yet, DB row still shows 0
       cacheEntry({ torrentId: '7', bytes: 2000, lastAccess: 50 }),
     ]
-    const { app } = setup({ active, cached, liveDiskUsage: [{ torrentId: '42', bytes: 5000 }] })
+    const { app } = setup({ sessions: [session()], live, cached, liveDiskUsage: [{ torrentId: '42', bytes: 5000 }] })
     const body = (await app.inject('/api/torrents')).json()
     const row42 = body.cached.find((c: { torrentId: string }) => c.torrentId === '42')
     expect(row42.bytes).toBe(5000)

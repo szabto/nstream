@@ -1,119 +1,14 @@
 import { describe, it, expect, vi } from 'vitest'
-import { Readable } from 'node:stream'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
-import { openDb } from '../../src/db/index.ts'
-import { ProgressStore } from '../../src/library/progress.ts'
-import { CacheIndex } from '../../src/playback/cacheIndex.ts'
-import { PlaybackManager } from '../../src/playback/manager.ts'
-import type { HlsLike } from '../../src/playback/manager.ts'
-import type { OpenOptions, OpenedTorrent } from '../../src/torrent/engine.ts'
-import type { MediaInfo } from '../../src/transcode/probe.ts'
-import type { HlsSessionOptions } from '../../src/transcode/hlsSession.ts'
-import type { Release } from '../../src/ncore/types.ts'
-import { NotFoundError } from '../../src/errors.ts'
+import { NotFoundError, TranscodeLimitError } from '../../src/errors.ts'
 import { KeyframeTimeoutError } from '../../src/playback/keyframes.ts'
-import { segmentAt as planSegmentAt } from '../../src/transcode/remuxArgs.ts'
+import type { OpenedTorrent } from '../../src/torrent/engine.ts'
 import type { ClientCaps } from '../../src/transcode/modes.ts'
+import { info, setup } from '../helpers/manager.ts'
 
 const every2s = (until: number) => Array.from({ length: until / 2 }, (_, i) => i * 2)
 const TIZEN: ClientCaps = { client: 'tizen', video: ['h264', 'hevc', 'hevc10'], hdr: true, audio: ['aac', 'ac3', 'eac3'], containers: ['mkv', 'mp4'] }
-
-const fakeRelease = (name: string): Release => ({ name } as unknown as Release)
-
-const info: MediaInfo = {
-  duration: 6000,
-  container: 'matroska',
-  bitRate: null,
-  startTime: 0,
-  video: { codec: 'h264', width: 1920, height: 1080, hdr: false, bitDepth: 8, dvProfile: null, dvCompatId: null, pixFmt: 'yuv420p' },
-  audio: [
-    { index: 0, lang: 'eng', codec: 'ac3', profile: null, channels: 6, title: null, isDefault: true },
-    { index: 1, lang: 'hun', codec: 'ac3', profile: null, channels: 6, title: null, isDefault: false },
-  ],
-  subtitles: [
-    { id: 'emb-0', index: 0, lang: 'hun', codec: 'subrip', title: null, forced: false, kind: 'text', external: false },
-    { id: 'emb-1', index: 1, lang: 'eng', codec: 'hdmv_pgs_subtitle', title: null, forced: false, kind: 'image', external: false },
-  ],
-}
-
-type FakeTorrent = OpenedTorrent & { counters: { received: number; uploaded: number }; setWindow: ReturnType<typeof vi.fn> }
-
-function fakeTorrent(key: string, dir: string, mode: 'rolling' | 'full' = 'full'): FakeTorrent {
-  const counters = { received: 6, uploaded: 4 }
-  return {
-    key, infoHash: `hash-${key}`, dir, mode, readAheadSec: 60, torrentFile: Buffer.from(`torrent-${key}`), counters,
-    setWindow: vi.fn(),
-    files: [{ name: 'movie.mkv', path: 'M/movie.mkv', length: 100 }, { name: 'movie.hun.srt', path: 'M/movie.hun.srt', length: 10 }],
-    videoIndex: 0,
-    video: { name: 'movie.mkv', length: 100, createReadStream: () => Readable.from([Buffer.alloc(1)]) },
-    subtitles: [{ index: 1, name: 'movie.hun.srt' }],
-    readFile: async () => Buffer.from('1\n00:00:01,000 --> 00:00:02,000\nSzia\n'),
-    stats: () => ({
-      peers: 3, downloadSpeed: 1000, uploadSpeed: 0, progress: 0.1, downloaded: 10, uploaded: counters.uploaded, received: counters.received, pieceMap: new Array(100).fill(0.5),
-      storage: { mode, memoryBytes: 0, memoryLimitBytes: 0, spilledBytes: 0, window: null },
-    }),
-    addPeer: () => {},
-  }
-}
-
-function setup(over: { settings?: Record<string, unknown> } = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ns-mgr-'))
-  const db = openDb(':memory:')
-  const progress = new ProgressStore(db)
-  const cache = new CacheIndex(db, Date.now, path.join(root, 't'))
-  const sessions: { opts: HlsSessionOptions; hls: HlsLike & { stop: ReturnType<typeof vi.fn>; prewarm: ReturnType<typeof vi.fn> } }[] = []
-  // Like the real engine: open() is idempotent per key (whatever mode is asked for) until close().
-  const opened = new Map<string, FakeTorrent>()
-  const engine = {
-    open: vi.fn(async (_buf: Buffer, key: string, opts?: OpenOptions) => {
-      fs.mkdirSync(path.join(root, 't', key), { recursive: true })
-      const t = opened.get(key) ?? fakeTorrent(key, path.join(root, 't', key), opts?.mode ?? 'full')
-      opened.set(key, t)
-      return t
-    }),
-    close: vi.fn(async (key: string) => void opened.delete(key)),
-  }
-  const ncore = { downloadTorrent: vi.fn(async () => Buffer.from('d4:infoe')) }
-  const errors: string[] = []
-  const probe = vi.fn(async (): Promise<MediaInfo> => info)
-  // Default: no keyframe index → the transcode path (what every pre-Task-21 test assumes).
-  const readKeyframes = vi.fn(async (): Promise<number[] | null> => null)
-  let now = 0
-  const mgr = new PlaybackManager({
-    releases: {
-      downloadUrl: (id: string) => (id === 'missing' ? null : `https://ncore.pro/torrents.php?action=download&id=${id}&key=0`),
-      find: (id: string) => ({ tmdbId: 603, release: fakeRelease(`Release.${id}`) }),
-    },
-    ncore,
-    engine,
-    progress,
-    cache,
-    hlsDir: path.join(root, 'hls'),
-    internalBaseUrl: 'http://127.0.0.1:8080',
-    getSettings: () => ({ lang: 'hu' as const, cacheLimitGb: 100, ...over.settings }),
-    onError: (msg) => void errors.push(msg),
-    probe,
-    readKeyframes,
-    createSession: (opts) => {
-      const hls = {
-        playlist: () => '#EXTM3U',
-        segmentAt: (t: number) => (opts.remux ? planSegmentAt(opts.remux.plan.starts, t) : Math.floor(t / 6)),
-        prewarm: vi.fn(),
-        getSegment: vi.fn(async (n: number) => `/seg${n}.ts`),
-        subtitleVtt: (i: number) => `WEBVTT\n\nemb ${i}`,
-        status: () => ({ encoding: true, paused: false, startSegment: 0, highestDone: 3, segmentsDone: 4, lastError: null }),
-        stop: vi.fn(async () => {}),
-      }
-      sessions.push({ opts, hls })
-      return hls
-    },
-    idleMs: 1000,
-    now: () => now,
-  })
-  return { mgr, engine, opened, ncore, errors, probe, readKeyframes, sessions, progress, cache, root, advance: (ms: number) => { now += ms } }
-}
 
 describe('PlaybackManager', () => {
   it('start: downloads torrent, probes the internal URL, picks language audio, lists external subs', async () => {
@@ -206,6 +101,32 @@ describe('PlaybackManager', () => {
     expect(mgr.status(s.sessionId)).toMatchObject({ peers: 3, progress: 0.1, encoding: true, segmentsDone: 4 })
   })
 
+  it('start returns a media + release summary for the stats panel', async () => {
+    const { mgr } = setup()
+    const s = await mgr.start({ tmdbId: 7, torrentId: '42', clientName: 'Samsung TV' })
+    expect(s.clientName).toBe('Samsung TV')
+    expect(s.release).toEqual({ name: 'Release.42', seeders: undefined, leechers: undefined, sizeBytes: undefined })
+    expect(s.media).toMatchObject({
+      container: 'matroska', videoCodec: 'h264', width: 1920, height: 1080, bitDepth: 8, hdr: false,
+      avgBitrate: Math.round((100 * 8) / 6000), sizeBytes: 100,
+      audio: { codec: 'ac3', channels: 6, lang: 'hun' },
+      output: { encoder: expect.any(String), height: 1080, videoBitrate: 8_000_000, audio: 'aac', audioChannels: 2 },
+    })
+  })
+
+  it('status adds upload speed, encoded-ahead seconds, storage and the session window', async () => {
+    const { mgr, opened } = setup()
+    const s = await mgr.start({ tmdbId: 7, torrentId: '42', startAt: 10 })
+    const t = opened.get('42')!
+    ;(t as { windowInfo: OpenedTorrent['windowInfo'] }).windowInfo = (owner) => (owner === s.sessionId ? { fromSec: 0, playheadSec: 10, toSec: 70, durationSec: 6000 } : null)
+    expect(mgr.status(s.sessionId)).toMatchObject({
+      uploadSpeed: 0,
+      encodedAheadSec: 14, // highestDone 3 → segment ends at 24 s, playhead 10 s
+      storage: { mode: 'rolling', memoryBytes: 0, memoryLimitBytes: 0, spilledBytes: 0 },
+      window: { fromSec: 0, toSec: 70 },
+    })
+  })
+
   it('end() stops encoder, closes torrent and records cache usage; idle sweep ends stale sessions', async () => {
     const { mgr, engine, sessions, cache, advance } = setup()
     const s = await mgr.start({ tmdbId: 1, torrentId: '42' })
@@ -214,9 +135,9 @@ describe('PlaybackManager', () => {
     await mgr.sweepIdle()
     expect(engine.close).not.toHaveBeenCalled()
     advance(1500)
-    await mgr.sweepIdle()
+    await mgr.sweepIdle() // starts the ends; doesn't wait for them
+    await vi.waitFor(() => expect(engine.close).toHaveBeenCalledWith('42'))
     expect(sessions[0].hls.stop).toHaveBeenCalled()
-    expect(engine.close).toHaveBeenCalledWith('42')
     expect(cache.all().map((e) => e.torrentId)).toEqual(['42'])
     expect(() => mgr.file(s.sessionId)).toThrow(NotFoundError)
   })
@@ -240,19 +161,21 @@ describe('PlaybackManager', () => {
     expect(cache.all()[0]).toMatchObject({ torrentId: '42', name: 'Release.42', tmdbId: 603, sizeBytes: 100 })
   })
 
-  it('activeTorrent(): null when nothing is active', () => {
+  it('sessions() / liveTorrents(): empty when nothing is playing', () => {
     const { mgr } = setup()
-    expect(mgr.activeTorrent()).toBeNull()
+    expect(mgr.sessions()).toEqual([])
+    expect(mgr.liveTorrents()).toEqual([])
   })
 
-  it('activeTorrent(): live + lifetime stats, without touching lastSeen', async () => {
+  it('liveTorrents() / sessions(): live + lifetime stats, without touching lastSeen', async () => {
     const { mgr, cache, advance } = setup()
     const s = await mgr.start({ tmdbId: 603, torrentId: '42' })
     cache.addTransfer('42', 50, 5) // bytes carried over from an earlier session
     advance(500)
-    const at = mgr.activeTorrent()
+    const at = mgr.liveTorrents()[0]
+    expect(mgr.sessions()[0]).toMatchObject({ sessionId: s.sessionId, encoding: true, paused: false, segmentsDone: 4 })
     expect(at).toMatchObject({
-      sessionId: s.sessionId,
+      viewers: 1,
       torrentId: '42',
       tmdbId: 603,
       name: 'Release.42',
@@ -265,17 +188,15 @@ describe('PlaybackManager', () => {
       uploaded: 4,
       lifetimeDownloaded: 56,
       lifetimeUploaded: 9,
-      encoding: true,
-      paused: false,
-      segmentsDone: 4,
     })
     expect(at!.pieceMap).toHaveLength(100)
     expect(at!.ratio).toBeCloseTo(9 / 56)
 
-    // Querying activeTorrent() must not refresh the idle timer.
+    // Querying liveTorrents()/sessions() must not refresh the idle timer.
     advance(1500)
     await mgr.sweepIdle()
-    expect(mgr.activeTorrent()).toBeNull()
+    expect(mgr.sessions()).toEqual([])
+    expect(mgr.liveTorrents()).toEqual([])
   })
 
   it('liveDiskUsage(): live on-disk bytes for the active torrent; empty when nothing is open; does not touch lastSeen', async () => {
@@ -496,18 +417,18 @@ describe('PlaybackManager storage modes', () => {
     const s = await mgr.start({ tmdbId: 1, torrentId: '42', startAt: 600 })
     const t = opened.get('42')!
     expect(t.mode).toBe('rolling')
-    expect(t.setWindow).toHaveBeenLastCalledWith(600, 6000)
+    expect(t.setWindow).toHaveBeenLastCalledWith(600, 6000, s.sessionId)
 
     mgr.reportProgress(s.sessionId, 630, 6000)
-    expect(t.setWindow).toHaveBeenLastCalledWith(630, 6000)
+    expect(t.setWindow).toHaveBeenLastCalledWith(630, 6000, s.sessionId)
     t.setWindow.mockClear()
 
     await mgr.segment(s.sessionId, 110) // 660 s: within read-ahead of 630 → plain buffering
     expect(t.setWindow).not.toHaveBeenCalled()
     await mgr.segment(s.sessionId, 500) // 3000 s: a seek
-    expect(t.setWindow).toHaveBeenLastCalledWith(3000, 6000)
+    expect(t.setWindow).toHaveBeenLastCalledWith(3000, 6000, s.sessionId)
     await mgr.segment(s.sessionId, 10) // 60 s: a seek back
-    expect(t.setWindow).toHaveBeenLastCalledWith(60, 6000)
+    expect(t.setWindow).toHaveBeenLastCalledWith(60, 6000, s.sessionId)
   })
 
   it('direct play: a range start maps to time by average bitrate; header/index reads are ignored', async () => {
@@ -523,7 +444,7 @@ describe('PlaybackManager storage modes', () => {
     mgr.directFile(s.sessionId)
     expect(t.setWindow).not.toHaveBeenCalled()
     mgr.directFile(s.sessionId, 3000 * 1_000_000)
-    expect(t.setWindow).toHaveBeenLastCalledWith(3000, 6000)
+    expect(t.setWindow).toHaveBeenLastCalledWith(3000, 6000, s.sessionId)
   })
 
   it('full ("Download & seed this one"): opens on disk, keeps seeding after the session ends, never LRU-evicted', async () => {
@@ -531,7 +452,7 @@ describe('PlaybackManager storage modes', () => {
     const s = await mgr.start({ tmdbId: 1, torrentId: '42', storageMode: 'full' })
     expect(engine.open).toHaveBeenCalledWith(expect.any(Buffer), '42', expect.objectContaining({ mode: 'full' }))
     expect(cache.all().find((e) => e.torrentId === '42')?.seeding).toBe(true)
-    expect(mgr.activeTorrent()).toMatchObject({ seeding: true })
+    expect(mgr.liveTorrents()[0]).toMatchObject({ seeding: true })
     await mgr.end(s.sessionId)
     expect(engine.close).not.toHaveBeenCalled()
     expect(opened.has('42')).toBe(true)
@@ -628,7 +549,7 @@ describe('PlaybackManager storage modes', () => {
     expect(cache.all()[0]).toMatchObject({ downloadedBytes: 6, uploadedBytes: 104 })
     // Play it again: still the same open torrent, nothing double counted.
     const s2 = await mgr.start({ tmdbId: 1, torrentId: '42' })
-    expect(mgr.activeTorrent()).toMatchObject({ lifetimeDownloaded: 6, lifetimeUploaded: 104 })
+    expect(mgr.liveTorrents()[0]).toMatchObject({ lifetimeDownloaded: 6, lifetimeUploaded: 104 })
     await mgr.end(s2.sessionId)
     expect(cache.all()[0]).toMatchObject({ downloadedBytes: 6, uploadedBytes: 104 })
   })
@@ -659,7 +580,7 @@ describe('PlaybackManager storage modes', () => {
     settings.readAheadSec = 1800 // changed after open
     t.setWindow.mockClear()
     await mgr.segment(s.sessionId, 150) // 900 s: beyond the torrent's 60 s read-ahead → a seek
-    expect(t.setWindow).toHaveBeenLastCalledWith(900, 6000)
+    expect(t.setWindow).toHaveBeenLastCalledWith(900, 6000, s.sessionId)
   })
 
   it('removeCached() of a seeding torrent stops seeding and deletes it', async () => {
@@ -670,5 +591,268 @@ describe('PlaybackManager storage modes', () => {
     expect(engine.close).toHaveBeenCalledWith('42')
     expect(mgr.seedingTorrents()).toEqual([])
     expect(cache.all()).toEqual([])
+  })
+})
+
+describe('PlaybackManager with several viewers (clients)', () => {
+  const A = { clientId: 'tv', clientName: 'Samsung TV' }
+  const B = { clientId: 'mac', clientName: 'Chrome on Mac' }
+
+  it('two clients on different torrents both play: both HLS sessions stay alive', async () => {
+    const { mgr, engine, sessions } = setup()
+    const a = await mgr.start({ tmdbId: 1, torrentId: '42', ...A })
+    const b = await mgr.start({ tmdbId: 2, torrentId: '43', ...B })
+    expect(engine.close).not.toHaveBeenCalled()
+    expect(sessions[0].hls.stop).not.toHaveBeenCalled()
+    expect(sessions[1].hls.stop).not.toHaveBeenCalled()
+    expect(mgr.status(a.sessionId).sessionId).toBe(a.sessionId)
+    expect(mgr.status(b.sessionId).sessionId).toBe(b.sessionId)
+    expect([...mgr.activeTorrentIds()].sort()).toEqual(['42', '43'])
+  })
+
+  it('a client restarting replaces only its own session', async () => {
+    const { mgr, engine, sessions } = setup()
+    const a1 = await mgr.start({ tmdbId: 1, torrentId: '42', ...A })
+    const b = await mgr.start({ tmdbId: 2, torrentId: '43', ...B })
+    const a2 = await mgr.start({ tmdbId: 3, torrentId: '44', ...A })
+    expect(sessions[0].hls.stop).toHaveBeenCalled()
+    expect(sessions[1].hls.stop).not.toHaveBeenCalled()
+    expect(engine.close).toHaveBeenCalledWith('42')
+    expect(engine.close).not.toHaveBeenCalledWith('43')
+    expect(() => mgr.status(a1.sessionId)).toThrow(NotFoundError)
+    expect(() => mgr.status(b.sessionId)).not.toThrow()
+    expect(() => mgr.status(a2.sessionId)).not.toThrow()
+  })
+
+  it('a missing clientId falls back to one shared "default" client (old clients replace each other)', async () => {
+    const { mgr } = setup()
+    const a = await mgr.start({ tmdbId: 1, torrentId: '42' })
+    await mgr.start({ tmdbId: 2, torrentId: '43' })
+    expect(() => mgr.status(a.sessionId)).toThrow(NotFoundError)
+  })
+
+  it('two clients on the same torrent share one engine.open / .torrent download / probe, with independent HLS sessions', async () => {
+    const { mgr, engine, ncore, probe, sessions } = setup()
+    const [a, b] = await Promise.all([
+      mgr.start({ tmdbId: 1, torrentId: '42', ...A }),
+      mgr.start({ tmdbId: 1, torrentId: '42', ...B, audioIndex: 0 }),
+    ])
+    expect(engine.open).toHaveBeenCalledTimes(1)
+    expect(ncore.downloadTorrent).toHaveBeenCalledTimes(1)
+    expect(probe).toHaveBeenCalledTimes(1)
+    expect(a.sessionId).not.toBe(b.sessionId)
+    expect(sessions).toHaveLength(2)
+    expect(sessions[0].opts.dir).not.toBe(sessions[1].opts.dir)
+    expect(sessions[1].opts.audioIndex).toBe(0)
+    expect(mgr.liveTorrents()).toMatchObject([{ torrentId: '42', viewers: 2 }])
+  })
+
+  it('one viewer leaving keeps the shared torrent open for the other; the last one closes it', async () => {
+    const { mgr, engine, opened, sessions } = setup()
+    const a = await mgr.start({ tmdbId: 1, torrentId: '42', ...A })
+    const b = await mgr.start({ tmdbId: 1, torrentId: '42', ...B })
+    const t = opened.get('42')!
+    await mgr.end(a.sessionId)
+    expect(engine.close).not.toHaveBeenCalled()
+    expect(t.clearWindow).toHaveBeenCalledWith(a.sessionId)
+    expect(sessions[1].hls.stop).not.toHaveBeenCalled()
+    expect(() => mgr.status(b.sessionId)).not.toThrow()
+    expect(await mgr.removeCached('42')).toBe('active')
+    await mgr.end(b.sessionId)
+    expect(engine.close).toHaveBeenCalledWith('42')
+  })
+
+  it('each session moves its own window of the shared torrent', async () => {
+    const { mgr, opened } = setup()
+    const a = await mgr.start({ tmdbId: 1, torrentId: '42', ...A, startAt: 100 })
+    const b = await mgr.start({ tmdbId: 1, torrentId: '42', ...B, startAt: 3000 })
+    const t = opened.get('42')!
+    expect(t.setWindow).toHaveBeenCalledWith(100, 6000, a.sessionId)
+    expect(t.setWindow).toHaveBeenCalledWith(3000, 6000, b.sessionId)
+    mgr.reportProgress(a.sessionId, 130, 6000)
+    expect(t.setWindow).toHaveBeenLastCalledWith(130, 6000, a.sessionId)
+    t.setWindow.mockClear()
+    await mgr.segment(b.sessionId, 510) // 3060 s: within b's read-ahead
+    expect(t.setWindow).not.toHaveBeenCalled()
+    await mgr.segment(b.sessionId, 100) // 600 s: a seek for b only
+    expect(t.setWindow).toHaveBeenLastCalledWith(600, 6000, b.sessionId)
+  })
+
+  it('the idle sweep ends only the stale session', async () => {
+    const { mgr, engine, advance } = setup()
+    const a = await mgr.start({ tmdbId: 1, torrentId: '42', ...A })
+    const b = await mgr.start({ tmdbId: 1, torrentId: '42', ...B })
+    advance(800)
+    mgr.status(b.sessionId)
+    advance(800)
+    await mgr.sweepIdle()
+    await vi.waitFor(() => expect(() => mgr.status(a.sessionId)).toThrow(NotFoundError))
+    expect(() => mgr.status(b.sessionId)).not.toThrow()
+    expect(engine.close).not.toHaveBeenCalled()
+  })
+
+  it('the idle sweep is not held up by a stuck client: seeding transfers are flushed and the sweep returns', async () => {
+    const { mgr, cache, opened, sessions, advance } = setup()
+    const seed = await mgr.start({ tmdbId: 2, torrentId: '43', ...B, storageMode: 'full' })
+    await mgr.end(seed.sessionId)
+    const a = await mgr.start({ tmdbId: 1, torrentId: '42', ...A })
+    // A's encoder never stops: ending its stale session hangs on A's queue.
+    sessions[1].hls.stop.mockImplementation(() => new Promise(() => {}))
+    opened.get('43')!.counters.uploaded = 1004
+    advance(5000)
+    await mgr.sweepIdle()
+    expect(cache.all().find((e) => e.torrentId === '43')).toMatchObject({ uploadedBytes: 1004 })
+    await vi.waitFor(() => expect(() => mgr.status(a.sessionId)).toThrow(NotFoundError)) // its end started
+    // A second sweep doesn't queue a second end behind the stuck one.
+    await mgr.sweepIdle()
+    expect(sessions[1].hls.stop).toHaveBeenCalledTimes(1)
+  })
+
+  it('"Download & seed" does not reopen a rolling torrent while another client\'s start of it is still queued (pool users, not live sessions)', async () => {
+    const { mgr, engine, opened, sessions } = setup()
+    await mgr.start({ tmdbId: 1, torrentId: '43', ...A })
+    const b1 = await mgr.start({ tmdbId: 1, torrentId: '42', ...B })
+    expect(opened.get('42')!.mode).toBe('rolling')
+    // A switches to 42, but its old session's encoder is slow to stop: A's claim on 42 is
+    // registered while A's start waits on its queue (not yet a live session).
+    let stopA: () => void = () => {}
+    sessions[0].hls.stop.mockImplementation(() => new Promise<void>((r) => (stopA = r)))
+    const aStart = mgr.start({ tmdbId: 1, torrentId: '42', ...A })
+    await new Promise((r) => setTimeout(r, 0))
+    // B restarts with "Download & seed": its own old session ends, but A is about to read 42.
+    await mgr.start({ tmdbId: 1, torrentId: '42', ...B, storageMode: 'full' })
+    expect(engine.close).not.toHaveBeenCalledWith('42')
+    expect(opened.get('42')!.mode).toBe('rolling')
+    stopA()
+    await aStart
+    void b1
+  })
+
+  it('a getSettings() failure during start leaves no claim behind', async () => {
+    const settings: Record<string, unknown> = {}
+    let boom = false
+    Object.defineProperty(settings, 'storageMode', { enumerable: true, get: () => { if (boom) throw new Error('settings db locked'); return 'rolling' } })
+    const { mgr } = setup({ settings })
+    boom = true
+    await expect(mgr.start({ tmdbId: 1, torrentId: '42', ...A })).rejects.toThrow('settings db locked')
+    boom = false
+    expect(await mgr.removeCached('42')).toBe('not_found') // not 'active'
+  })
+
+  it('a start stuck on one client does not hold up another client', async () => {
+    const { mgr, ncore } = setup()
+    let release: () => void = () => {}
+    ncore.downloadTorrent.mockImplementationOnce(() => new Promise((r) => (release = () => r(Buffer.from('d4:infoe')))))
+    const stuck = mgr.start({ tmdbId: 1, torrentId: '42', ...A })
+    const b = await mgr.start({ tmdbId: 2, torrentId: '43', ...B })
+    expect(() => mgr.status(b.sessionId)).not.toThrow()
+    release()
+    await stuck
+  })
+
+  describe('transcode limit', () => {
+    it('a transcode beyond maxTranscodes fails with TranscodeLimitError and leaves nothing behind; direct/remux do not count', async () => {
+      const { mgr, engine, readKeyframes, sessions } = setup({ settings: { maxTranscodes: 1 } })
+      await mgr.start({ tmdbId: 1, torrentId: '42', ...A }) // no index → transcode
+      const err = await mgr.start({ tmdbId: 2, torrentId: '43', ...B }).catch((e: unknown) => e)
+      expect(err).toBeInstanceOf(TranscodeLimitError)
+      expect((err as Error).message).toBe('1 transcoded stream is already playing (limit 1). Stop one and try again.')
+      expect(engine.close).toHaveBeenCalledWith('43')
+      expect(sessions).toHaveLength(1)
+      expect([...mgr.activeTorrentIds()]).toEqual(['42'])
+      // A remux start on another client is fine.
+      readKeyframes.mockResolvedValue(every2s(6000))
+      expect((await mgr.start({ tmdbId: 3, torrentId: '44', clientId: 'ipad' })).mode).toBe('remux')
+    })
+
+    it('the message suggests the original quality when transcoding was forced', async () => {
+      const { mgr, readKeyframes } = setup({ settings: { maxTranscodes: 1 } })
+      readKeyframes.mockResolvedValue(every2s(6000))
+      await mgr.start({ tmdbId: 1, torrentId: '42', ...A, forceTranscode: true })
+      await expect(mgr.start({ tmdbId: 2, torrentId: '43', ...B, forceTranscode: true })).rejects.toThrow(/or play the original quality\.$/)
+    })
+
+    it('the same client replacing its own transcode session is not counted', async () => {
+      const { mgr } = setup({ settings: { maxTranscodes: 1 } })
+      await mgr.start({ tmdbId: 1, torrentId: '42', ...A })
+      const again = await mgr.start({ tmdbId: 1, torrentId: '42', ...A, audioIndex: 0 })
+      expect(again.mode).toBe('transcode')
+    })
+
+    it('defaults to 3', async () => {
+      const { mgr } = setup()
+      for (const c of ['a', 'b', 'c']) await mgr.start({ tmdbId: 1, torrentId: c, clientId: c })
+      await expect(mgr.start({ tmdbId: 1, torrentId: 'd', clientId: 'd' })).rejects.toBeInstanceOf(TranscodeLimitError)
+    })
+  })
+
+  it('the memory limit is a total, split evenly over open rolling torrents (recomputed on open and close)', async () => {
+    const { mgr, engine, opened } = setup({ settings: { memoryLimitMb: 1000 } })
+    const a = await mgr.start({ tmdbId: 1, torrentId: '42', ...A })
+    expect(engine.open).toHaveBeenLastCalledWith(expect.any(Buffer), '42', expect.objectContaining({ memoryLimitBytes: 1000 * 1024 * 1024 }))
+    const t42 = opened.get('42')!
+    const b = await mgr.start({ tmdbId: 2, torrentId: '43', ...B })
+    expect(engine.open).toHaveBeenLastCalledWith(expect.any(Buffer), '43', expect.objectContaining({ memoryLimitBytes: 500 * 1024 * 1024 }))
+    expect(t42.setMemoryLimit).toHaveBeenLastCalledWith(500 * 1024 * 1024)
+    // A full-mode torrent takes no share.
+    await mgr.start({ tmdbId: 3, torrentId: '44', clientId: 'ipad', storageMode: 'full' })
+    expect(t42.setMemoryLimit).toHaveBeenLastCalledWith(500 * 1024 * 1024)
+    await mgr.end(b.sessionId)
+    expect(t42.setMemoryLimit).toHaveBeenLastCalledWith(1000 * 1024 * 1024)
+    await mgr.end(a.sessionId)
+  })
+
+  it('cache eviction never removes a torrent another client is playing', async () => {
+    const { mgr, cache, root } = setup({ settings: { cacheLimitGb: 0 } })
+    const dir42 = path.join(root, 't', '42')
+    fs.mkdirSync(dir42, { recursive: true })
+    fs.writeFileSync(path.join(dir42, 'movie.mkv'), 'cached')
+    cache.touch('42', dir42, 5000)
+    await mgr.start({ tmdbId: 1, torrentId: '42', ...A }) // from disk (full), not seeding
+    const b = await mgr.start({ tmdbId: 2, torrentId: '43', ...B })
+    await mgr.end(b.sessionId) // evicts down to the limit
+    expect(fs.existsSync(path.join(dir42, 'movie.mkv'))).toBe(true)
+    expect(cache.all().map((e) => e.torrentId)).toContain('42')
+    expect(await mgr.clearCache()).not.toContain('42')
+  })
+
+  it('"Download & seed" on a torrent another client streams from memory waits for the last viewer, then seeds', async () => {
+    const { mgr, engine, opened, cache } = setup()
+    const a = await mgr.start({ tmdbId: 1, torrentId: '42', ...A })
+    const b = await mgr.start({ tmdbId: 1, torrentId: '42', ...B, storageMode: 'full' })
+    expect(engine.close).not.toHaveBeenCalled() // not reopened under a's reads
+    expect(opened.get('42')!.mode).toBe('rolling')
+    expect(cache.all()[0].seeding).toBe(true)
+    await mgr.end(a.sessionId)
+    await mgr.end(b.sessionId)
+    expect(engine.close).toHaveBeenCalledWith('42')
+    await vi.waitFor(() => expect(mgr.seedingTorrents().map((x) => x.torrentId)).toEqual(['42']))
+    expect(opened.get('42')!.mode).toBe('full')
+  })
+
+  it('a failing encoder stop still releases the session\'s torrent; a failed replacement does not pin the new torrent', async () => {
+    const { mgr, engine, sessions } = setup()
+    const a = await mgr.start({ tmdbId: 1, torrentId: '42', ...A })
+    sessions[0].hls.stop.mockRejectedValueOnce(new Error('kill failed'))
+    await expect(mgr.end(a.sessionId)).rejects.toThrow('kill failed')
+    expect(engine.close).toHaveBeenCalledWith('42')
+
+    const b = await mgr.start({ tmdbId: 1, torrentId: '43', ...B })
+    sessions[1].hls.stop.mockRejectedValueOnce(new Error('kill failed'))
+    await expect(mgr.start({ tmdbId: 1, torrentId: '44', ...B })).rejects.toThrow('kill failed')
+    expect(() => mgr.status(b.sessionId)).toThrow(NotFoundError)
+    expect(await mgr.removeCached('44')).toBe('not_found') // not 'active': no leftover claim
+  })
+
+  it('sessions() lists every live session with its client name, mode and position; liveTorrents() counts viewers', async () => {
+    const { mgr } = setup()
+    const a = await mgr.start({ tmdbId: 1, torrentId: '42', ...A, startAt: 100 })
+    const b = await mgr.start({ tmdbId: 2, torrentId: '43', ...B, startAt: 0 })
+    mgr.reportProgress(b.sessionId, 50, 6000)
+    expect(mgr.sessions()).toEqual([
+      expect.objectContaining({ sessionId: a.sessionId, clientName: 'Samsung TV', tmdbId: 1, torrentId: '42', mode: 'transcode', position: 100, duration: 6000, encoding: true }),
+      expect.objectContaining({ sessionId: b.sessionId, clientName: 'Chrome on Mac', tmdbId: 2, torrentId: '43', position: 50 }),
+    ])
+    expect(mgr.liveTorrents().map((t) => [t.torrentId, t.viewers])).toEqual([['42', 1], ['43', 1]])
   })
 })

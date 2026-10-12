@@ -264,3 +264,22 @@ Movie page offers a per-movie override ("Download & seed this one"). Status page
 
 ### 15.3 Docker on the NAS
 Multi-stage image (web build → runtime on an NVIDIA CUDA base with an ffmpeg build that has NVENC/NVDEC/CUDA filters). Encoder backend selectable/auto-detected: `videotoolbox` | `nvenc` | `cpu`. Secrets without Keychain: nCore password in an AES-GCM encrypted file in the data volume, key from env/Docker secret. docker-compose with GPU reservation, data volume, host networking. Allowed hosts include the container host's addresses + `ALLOWED_HOSTS`.
+
+## 16. Phase 2: multiple viewers and background downloads (approved 2026-10-12)
+
+Supersedes "only one active playback session at a time".
+
+### 16.1 Multiple simultaneous viewers
+- Each client (browser profile / TV app) has a random `clientId` (localStorage `nstream.clientId`) and a display name (derived from the user agent: "Samsung TV", "Chrome on Mac", …) sent with `POST /api/sessions`. Starting playback replaces only the previous session of the same `clientId`.
+- PlaybackManager holds a map of sessions; per-session HLS session, mode, idle timer, tracks. Torrents are reference-counted: shared by all sessions (and downloads) using the same release; closed when the last user leaves unless seeding/downloading.
+- Serialization: per-client queue for start/end; per-torrent lock for open/close; cache eviction global and never evicts a torrent in use.
+- Rolling window: union of all readers' windows of that torrent. Memory limit is a total across rolling torrents, divided evenly among open rolling torrents (recomputed on open/close).
+- `maxTranscodes` setting (default 3): a start that would need a transcode beyond the limit fails with a clear error (`transcode_limit`); direct/remux don't count.
+- Torrents page: one live card per session (client name, movie, mode, position) + shared-torrent viewer count.
+- Progress stays per movie (last writer wins).
+
+### 16.2 Background downloads
+- `POST /api/downloads {tmdbId, torrentId}` queues a full download (no viewer); `maxActiveDownloads` setting (default 3), others queued FIFO; pause/resume/remove (with or without files); persisted in SQLite and resumed on startup; becomes seeding when complete.
+- Refuse when the release size exceeds free cache space (`cacheLimitGb` minus protected usage) with a clear message; LRU never evicts queued/active/seeding downloads.
+- Movie page "Download for later" (uses the selected release); badges on cards/movie page ("⬇ 45%", "Downloaded"); Torrents page "Downloads" section (progress, speed, peers, ETA, state).
+- Watching a downloading movie shares the torrent (full mode); once complete playback reads from disk.
