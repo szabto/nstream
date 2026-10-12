@@ -9,8 +9,13 @@ import { TmdbClient } from './tmdb/client.ts'
 import { ProgressStore } from './library/progress.ts'
 import { SearchHistory } from './library/searchHistory.ts'
 import { ReleaseService } from './library/releases.ts'
+import { TorrentEngine } from './torrent/engine.ts'
+import { CacheIndex } from './playback/cacheIndex.ts'
+import { PlaybackManager } from './playback/manager.ts'
 
 const config = loadConfig()
+// stale HLS output from a previous run is never valid
+fs.rmSync(config.hlsDir, { recursive: true, force: true })
 for (const dir of [config.dataDir, config.torrentDir, config.hlsDir]) fs.mkdirSync(dir, { recursive: true })
 const db = openDb(config.dbPath)
 
@@ -34,5 +39,34 @@ const getPrefs = () => {
   return { lang: s.lang, maxResolution: s.maxResolution, showAll: s.showAllReleases }
 }
 
-const app = buildApp({ config, setup: { settings, secrets, ncore, tmdb, db }, browse: { tmdb, progress, history, db, getLang: () => settings.get().lang }, movies: { tmdb, releases, progress, db, getPrefs } })
+const engine = new TorrentEngine({ dir: config.torrentDir })
+const cache = new CacheIndex(db)
+const manager = new PlaybackManager({
+  releases,
+  ncore,
+  engine,
+  progress,
+  cache,
+  hlsDir: config.hlsDir,
+  internalBaseUrl: `http://127.0.0.1:${config.port}`,
+  getSettings: () => settings.get(),
+})
+setInterval(() => void manager.sweepIdle(), 30_000).unref()
+
+const app = buildApp({
+  config,
+  setup: { settings, secrets, ncore, tmdb, db },
+  browse: { tmdb, progress, history, db, getLang: () => settings.get().lang },
+  movies: { tmdb, releases, progress, db, getPrefs },
+  playback: { manager },
+})
 await app.listen({ port: config.port, host: config.host })
+
+const shutdown = async () => {
+  await manager.shutdown()
+  await engine.destroy()
+  await app.close()
+  process.exit(0)
+}
+process.once('SIGINT', () => void shutdown())
+process.once('SIGTERM', () => void shutdown())

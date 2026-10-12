@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { mergeCues, parseVtt, serializeVtt } from '../../src/shared/vtt.ts'
+import { mergeCues, parseVtt, serializeVtt, srtToVtt } from '../../src/shared/vtt.ts'
 
 const sample = `WEBVTT
 
@@ -35,5 +35,12 @@ describe('vtt', () => {
   it('handles CRLF input and empty files', () => {
     expect(parseVtt('WEBVTT\r\n\r\n00:00.500 --> 00:01.000\r\nx\r\n')).toEqual([{ start: 0.5, end: 1, text: 'x' }])
     expect(parseVtt('')).toEqual([])
+  })
+})
+
+describe('srtToVtt', () => {
+  it('converts SRT numbering and comma timestamps', () => {
+    const srt = '1\r\n00:00:01,000 --> 00:00:02,500\r\nSzia\r\n\r\n2\r\n00:01:00,000 --> 00:01:01,000\r\n<i>Hello</i>\r\n'
+    expect(srtToVtt(srt)).toBe('WEBVTT\n\n00:00:01.000 --> 00:00:02.500\nSzia\n\n00:01:00.000 --> 00:01:01.000\n<i>Hello</i>\n')
   })
 })

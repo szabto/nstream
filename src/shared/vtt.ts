@@ -40,3 +40,7 @@ export function mergeCues(lists: Cue[][]): Cue[] {
   for (const list of lists) for (const c of list) seen.set(`${c.start}|${c.end}|${c.text}`, c)
   return [...seen.values()].sort((x, y) => x.start - y.start || x.end - y.end)
 }
+
+export function srtToVtt(srt: string): string {
+  return serializeVtt(parseVtt(srt.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2')))
+}

@@ -1,0 +1,256 @@
+import crypto from 'node:crypto'
+import path from 'node:path'
+import { NotFoundError } from '../errors.ts'
+import type { ProgressStore } from '../library/progress.ts'
+import type { ReleaseService } from '../library/releases.ts'
+import type { NcoreClient } from '../ncore/client.ts'
+import type { Lang } from '../ncore/types.ts'
+import { srtToVtt } from '../shared/vtt.ts'
+import type { OpenedTorrent, StreamableFile, TorrentEngine } from '../torrent/engine.ts'
+import { SEGMENT_SECONDS } from '../transcode/ffmpegArgs.ts'
+import { HlsSession } from '../transcode/hlsSession.ts'
+import type { HlsSessionOptions } from '../transcode/hlsSession.ts'
+import { probe as realProbe } from '../transcode/probe.ts'
+import type { AudioTrack, MediaInfo, SubtitleTrack } from '../transcode/probe.ts'
+import { pickAudio } from '../transcode/tracks.ts'
+import { diskUsage } from './cacheIndex.ts'
+import type { CacheIndex } from './cacheIndex.ts'
+
+export interface StartRequest {
+  tmdbId: number
+  torrentId: string
+  audioIndex?: number | null
+  subtitleId?: string | null
+  startAt?: number
+}
+
+export interface SessionInfo {
+  sessionId: string
+  tmdbId: number
+  torrentId: string
+  duration: number
+  audio: AudioTrack[]
+  subtitles: SubtitleTrack[]
+  audioIndex: number | null
+  burnedSubtitleId: string | null
+  startAt: number
+  playlistUrl: string
+}
+
+export interface PlaybackStatus {
+  sessionId: string
+  peers: number
+  downloadSpeed: number
+  progress: number
+  encoding: boolean
+  paused: boolean
+  segmentsDone: number
+  lastError: string | null
+}
+
+export type HlsLike = Pick<HlsSession, 'playlist' | 'prewarm' | 'getSegment' | 'subtitleVtt' | 'status' | 'stop'>
+
+export interface ManagerDeps {
+  releases: Pick<ReleaseService, 'downloadUrl' | 'find'>
+  ncore: Pick<NcoreClient, 'downloadTorrent'>
+  engine: Pick<TorrentEngine, 'open' | 'close'>
+  progress: ProgressStore
+  cache: CacheIndex
+  hlsDir: string
+  internalBaseUrl: string
+  getSettings: () => { lang: Lang; cacheLimitGb: number }
+  probe?: (input: string) => Promise<MediaInfo>
+  createSession?: (opts: HlsSessionOptions) => HlsLike
+  idleMs?: number
+  maxHeight?: number
+  now?: () => number
+}
+
+interface Active {
+  id: string
+  tmdbId: number
+  torrentId: string
+  torrent: OpenedTorrent
+  info: MediaInfo | null
+  subtitles: SubtitleTrack[]
+  hls: HlsLike | null
+  lastSeen: number
+}
+
+const GB = 1024 ** 3
+
+function externalSubtitleTracks(t: OpenedTorrent): SubtitleTrack[] {
+  return t.subtitles
+    .filter((s) => /\.(srt|vtt)$/i.test(s.name))
+    .map((s) => ({
+      id: `ext-${s.index}`,
+      index: s.index,
+      lang: /[._-](hun|hu|magyar)[._-]/i.test(s.name) ? 'hun' : /[._-](eng|en|english)[._-]/i.test(s.name) ? 'eng' : null,
+      codec: s.name.toLowerCase().endsWith('.vtt') ? 'webvtt' : 'subrip',
+      title: s.name,
+      forced: /forced/i.test(s.name),
+      kind: 'text' as const,
+      external: true,
+    }))
+}
+
+export class PlaybackManager {
+  private readonly deps: ManagerDeps
+  private readonly probeFn: (input: string) => Promise<MediaInfo>
+  private readonly createSession: (opts: HlsSessionOptions) => HlsLike
+  private readonly now: () => number
+  private active: Active | null = null
+
+  constructor(deps: ManagerDeps) {
+    this.deps = deps
+    this.probeFn = deps.probe ?? ((input) => realProbe(input))
+    this.createSession = deps.createSession ?? ((opts) => new HlsSession(opts))
+    this.now = deps.now ?? Date.now
+  }
+
+  async start(req: StartRequest): Promise<SessionInfo> {
+    const prev = this.active
+    let torrent: OpenedTorrent
+    let info: MediaInfo | null = null
+    if (prev && prev.torrentId === req.torrentId) {
+      torrent = prev.torrent
+      info = prev.info
+      await prev.hls?.stop()
+      this.active = null
+    } else {
+      if (prev) await this.end(prev.id)
+      const url = this.deps.releases.downloadUrl(req.torrentId)
+      if (!url) throw new NotFoundError(`Unknown release ${req.torrentId}`)
+      const buf = await this.deps.ncore.downloadTorrent(url)
+      torrent = await this.deps.engine.open(buf, req.torrentId)
+    }
+
+    const id = crypto.randomUUID()
+    const entry: Active = { id, tmdbId: req.tmdbId, torrentId: req.torrentId, torrent, info, subtitles: [], hls: null, lastSeen: this.now() }
+    this.active = entry
+
+    if (!entry.info) entry.info = await this.probeFn(`${this.deps.internalBaseUrl}/internal/file/${id}`)
+    const media = entry.info
+    entry.subtitles = [...media.subtitles, ...externalSubtitleTracks(torrent)]
+
+    const settings = this.deps.getSettings()
+    const audioIndex = req.audioIndex !== undefined ? req.audioIndex : pickAudio(media.audio, settings.lang)
+    const chosenSub = req.subtitleId ? entry.subtitles.find((s) => s.id === req.subtitleId) : undefined
+    const burn = chosenSub && chosenSub.kind === 'image' && !chosenSub.external ? chosenSub : null
+
+    entry.hls = this.createSession({
+      input: `${this.deps.internalBaseUrl}/internal/file/${id}`,
+      info: { ...media, subtitles: media.subtitles.filter((s) => !s.external) },
+      audioIndex,
+      burnSubtitleIndex: burn ? burn.index : null,
+      dir: path.join(this.deps.hlsDir, id),
+      maxHeight: this.deps.maxHeight ?? 2160,
+    })
+
+    const startAt = req.startAt ?? this.resumePosition(req.tmdbId, media.duration)
+    entry.hls.prewarm(Math.floor(startAt / SEGMENT_SECONDS))
+    this.deps.cache.touch(req.torrentId, torrent.dir, 0)
+
+    return {
+      sessionId: id,
+      tmdbId: req.tmdbId,
+      torrentId: req.torrentId,
+      duration: media.duration,
+      audio: media.audio,
+      subtitles: entry.subtitles,
+      audioIndex,
+      burnedSubtitleId: burn ? burn.id : null,
+      startAt,
+      playlistUrl: `/stream/${id}/index.m3u8`,
+    }
+  }
+
+  file(sessionId: string): StreamableFile {
+    // The internal file route is hit by ffprobe/ffmpeg, not the viewer: it must not refresh lastSeen.
+    return this.get(sessionId, false).torrent.video
+  }
+
+  playlist(sessionId: string): string {
+    return this.hls(sessionId).playlist((n) => `seg/${n}.ts`)
+  }
+
+  segment(sessionId: string, n: number): Promise<string> {
+    return this.hls(sessionId).getSegment(n)
+  }
+
+  async subtitle(sessionId: string, subId: string): Promise<string> {
+    const a = this.get(sessionId)
+    const track = a.subtitles.find((s) => s.id === subId && s.kind === 'text')
+    if (!track) throw new NotFoundError(`Unknown subtitle ${subId}`)
+    if (!track.external) return this.hls(sessionId).subtitleVtt(track.index)
+    const raw = (await a.torrent.readFile(track.index)).toString('utf8')
+    return track.codec === 'webvtt' ? raw : srtToVtt(raw)
+  }
+
+  status(sessionId: string): PlaybackStatus {
+    const a = this.get(sessionId)
+    const t = a.torrent.stats()
+    const h = this.hls(sessionId).status()
+    return {
+      sessionId,
+      peers: t.peers,
+      downloadSpeed: t.downloadSpeed,
+      progress: t.progress,
+      encoding: h.encoding,
+      paused: h.paused,
+      segmentsDone: h.segmentsDone,
+      lastError: h.lastError,
+    }
+  }
+
+  reportProgress(sessionId: string, position: number, duration: number): void {
+    const a = this.get(sessionId)
+    this.deps.progress.save({ tmdbId: a.tmdbId, torrentId: a.torrentId, imdbId: this.deps.releases.find(a.torrentId)?.release.imdbId ?? null, position, duration })
+  }
+
+  async end(sessionId: string): Promise<void> {
+    const a = this.active
+    if (!a || a.id !== sessionId) return
+    this.active = null
+    await a.hls?.stop()
+    await this.deps.engine.close(a.torrentId)
+    this.deps.cache.touch(a.torrentId, a.torrent.dir, await diskUsage(a.torrent.dir))
+    await this.deps.cache.evict(this.deps.getSettings().cacheLimitGb * GB, this.activeTorrentIds())
+  }
+
+  async sweepIdle(): Promise<void> {
+    const a = this.active
+    if (a && this.now() - a.lastSeen > (this.deps.idleMs ?? 120_000)) await this.end(a.id)
+  }
+
+  activeTorrentIds(): Set<string> {
+    return new Set(this.active ? [this.active.torrentId] : [])
+  }
+
+  clearCache(): Promise<string[]> {
+    return this.deps.cache.clear(this.activeTorrentIds())
+  }
+
+  async shutdown(): Promise<void> {
+    if (this.active) await this.end(this.active.id)
+  }
+
+  private get(sessionId: string, touch = true): Active {
+    const a = this.active
+    if (!a || a.id !== sessionId) throw new NotFoundError('Playback session not found')
+    if (touch) a.lastSeen = this.now()
+    return a
+  }
+
+  private hls(sessionId: string): HlsLike {
+    const a = this.get(sessionId)
+    if (!a.hls) throw new NotFoundError('Playback session is not ready')
+    return a.hls
+  }
+
+  private resumePosition(tmdbId: number, duration: number): number {
+    const p = this.deps.progress.get(tmdbId)
+    if (!p || p.watched || p.position > duration - 60) return 0
+    return p.position
+  }
+}

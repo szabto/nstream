@@ -8,14 +8,17 @@ import { registerBrowseRoutes } from './api/browse.ts'
 import type { BrowseDeps } from './api/browse.ts'
 import { registerMovieRoutes } from './api/movies.ts'
 import type { MoviesDeps } from './api/movies.ts'
-import { NcoreAuthError, NotConfiguredError, TmdbAuthError, TranscodeError } from './errors.ts'
+import { registerSessionRoutes } from './api/sessions.ts'
+import { NcoreAuthError, NotConfiguredError, NotFoundError, TmdbAuthError, TranscodeError } from './errors.ts'
 import { redact } from './log.ts'
+import type { PlaybackManager } from './playback/manager.ts'
 
 export interface AppDeps {
   config: Config
   setup: SetupDeps
   browse: BrowseDeps
   movies: MoviesDeps
+  playback: { manager: PlaybackManager }
 }
 
 export function buildApp(deps: AppDeps): FastifyInstance {
@@ -26,6 +29,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     if (err instanceof TmdbAuthError) return reply.code(401).send({ error: 'tmdb_auth', message: err.message })
     if (err instanceof NotConfiguredError) return reply.code(409).send({ error: 'not_configured', message: err.message })
     if (err instanceof TranscodeError) return reply.code(500).send({ error: 'transcode', message: err.message })
+    if (err instanceof NotFoundError) return reply.code(404).send({ error: 'not_found', message: err.message })
     const status = (err as unknown as { statusCode?: number }).statusCode ?? 500
     req.log.error({ err: redact(String((err as unknown as Error).stack ?? (err as unknown as Error).message)) }, 'request failed')
     return reply.code(status).send({ error: 'internal', message: redact((err as unknown as Error).message) })
@@ -35,5 +39,6 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   registerSetupRoutes(app, deps.setup)
   registerBrowseRoutes(app, deps.browse)
   registerMovieRoutes(app, deps.movies)
+  registerSessionRoutes(app, deps.playback)
   return app
 }
