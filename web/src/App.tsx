@@ -3,6 +3,7 @@ import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { api } from './api.ts'
 import { Nav } from './components/Nav.tsx'
 import { Home } from './pages/Home.tsx'
+import { Movie } from './pages/Movie.tsx'
 import { Search } from './pages/Search.tsx'
 import { Settings } from './pages/Settings.tsx'
 import { Setup } from './pages/Setup.tsx'
@@ -39,7 +40,7 @@ export function App() {
         <Route path="/settings" element={<Settings />} />
         <Route path="/" element={<Home />} />
         <Route path="/search" element={<Search />} />
-        <Route path="/movie/:id" element={<Placeholder name="Movie" />} />
+        <Route path="/movie/:id" element={<Movie />} />
         <Route path="/watch/:id" element={<Placeholder name="Player" />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
