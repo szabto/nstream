@@ -54,10 +54,33 @@ export async function diskUsage(dir: string): Promise<number> {
 export class CacheIndex {
   private readonly db: Db
   private readonly now: () => number
+  private readonly torrentDir: string | null
 
-  constructor(db: Db, now: () => number = Date.now) {
+  /**
+   * `torrentDir`: where the engine keeps torrents (`<torrentDir>/<torrentId>`). When given, every
+   * dir is derived from it and the stored `path` column is ignored (and rewritten at construction):
+   * stored absolute paths go stale when app.db is copied to another host (Mac → NAS), and a
+   * remove() against them would drop the row while the real files leak forever.
+   */
+  constructor(db: Db, now: () => number = Date.now, torrentDir: string | null = null) {
     this.db = db
     this.now = now
+    this.torrentDir = torrentDir
+    if (torrentDir) {
+      const rows = this.db.prepare('SELECT torrent_id, path FROM cache_entries').all() as { torrent_id: string; path: string }[]
+      const update = this.db.prepare('UPDATE cache_entries SET path = ? WHERE torrent_id = ?')
+      for (const r of rows) {
+        const dir = this.dirFor(r.torrent_id)
+        if (dir && dir !== r.path) update.run(dir, r.torrent_id)
+      }
+    }
+  }
+
+  /** The torrent's dir on this host; null for an id that isn't a plain directory name (never rm'd). */
+  private dirFor(torrentId: string, stored?: string): string | null {
+    if (!this.torrentDir) return stored ?? null
+    if (!torrentId || torrentId !== path.basename(torrentId) || torrentId === '.' || torrentId === '..') return null
+    return path.join(this.torrentDir, torrentId)
   }
 
   /** Keeps existing name/tmdbId/sizeBytes when `meta` (or a field of it) is omitted. */
@@ -66,7 +89,7 @@ export class CacheIndex {
     const exists = this.db.prepare('SELECT 1 FROM cache_entries WHERE torrent_id = ?').get(torrentId)
     if (exists) {
       const sets = ['path = ?', 'bytes = ?', 'last_access = ?']
-      const params: unknown[] = [dir, bytes, now]
+      const params: unknown[] = [this.dirFor(torrentId, dir) ?? dir, bytes, now]
       if (meta?.name !== undefined) {
         sets.push('name = ?')
         params.push(meta.name)
@@ -88,7 +111,7 @@ export class CacheIndex {
         `INSERT INTO cache_entries (torrent_id, path, bytes, last_access, name, tmdb_id, size_bytes, downloaded_bytes, uploaded_bytes)
          VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)`,
       )
-      .run(torrentId, dir, bytes, now, meta?.name ?? null, meta?.tmdbId ?? null, meta?.sizeBytes ?? 0)
+      .run(torrentId, this.dirFor(torrentId, dir) ?? dir, bytes, now, meta?.name ?? null, meta?.tmdbId ?? null, meta?.sizeBytes ?? 0)
   }
 
   /** Adds to the lifetime download/upload totals for a torrent (a no-op if the torrent is unknown). */
@@ -125,7 +148,7 @@ export class CacheIndex {
     }[]
     return rows.map((r) => ({
       torrentId: r.torrent_id,
-      path: r.path,
+      path: this.dirFor(r.torrent_id, r.path) ?? r.path,
       bytes: r.bytes,
       lastAccess: r.last_access,
       name: r.name,
@@ -149,7 +172,8 @@ export class CacheIndex {
   async remove(torrentId: string): Promise<boolean> {
     const row = this.db.prepare('SELECT path FROM cache_entries WHERE torrent_id = ?').get(torrentId) as { path: string } | undefined
     if (!row) return false
-    await fs.promises.rm(row.path, { recursive: true, force: true })
+    const dir = this.dirFor(torrentId, row.path)
+    if (dir) await fs.promises.rm(dir, { recursive: true, force: true })
     this.db.prepare('DELETE FROM cache_entries WHERE torrent_id = ?').run(torrentId)
     return true
   }

@@ -57,7 +57,7 @@ const getPrefs = () => {
 
 const engine = new TorrentEngine({ dir: config.torrentDir, spillDir: config.spillDir })
 engine.setUploadLimit(uploadLimitBytesPerSec(settings.get()))
-const cache = new CacheIndex(db)
+const cache = new CacheIndex(db, Date.now, config.torrentDir)
 const manager = new PlaybackManager({
   releases,
   ncore,

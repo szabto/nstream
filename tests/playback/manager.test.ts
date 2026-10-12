@@ -62,7 +62,7 @@ function setup(over: { settings?: Record<string, unknown> } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ns-mgr-'))
   const db = openDb(':memory:')
   const progress = new ProgressStore(db)
-  const cache = new CacheIndex(db)
+  const cache = new CacheIndex(db, Date.now, path.join(root, 't'))
   const sessions: { opts: HlsSessionOptions; hls: HlsLike & { stop: ReturnType<typeof vi.fn>; prewarm: ReturnType<typeof vi.fn> } }[] = []
   // Like the real engine: open() is idempotent per key (whatever mode is asked for) until close().
   const opened = new Map<string, FakeTorrent>()

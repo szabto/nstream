@@ -89,4 +89,32 @@ describe('CacheIndex', () => {
     expect(fs.existsSync(path.join(root, 'a'))).toBe(false)
     expect(idx.all()).toEqual([])
   })
+
+  it('derives the torrent dir from torrentDir + id, ignoring a stale stored path (db copied from another host)', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ns-cache-moved-'))
+    const db = openDb(':memory:')
+    // Rows written on the old machine (absolute Mac paths that don't exist here).
+    const old = new CacheIndex(db, () => 1)
+    old.touch('a', '/Users/someone/nstream/data/torrents/a', 10)
+    old.touch('b', '/Users/someone/nstream/data/torrents/b', 10)
+    for (const id of ['a', 'b']) {
+      fs.mkdirSync(path.join(root, id))
+      fs.writeFileSync(path.join(root, id, 'f'), 'x')
+    }
+    const idx = new CacheIndex(db, () => 2, root)
+    expect(idx.all().map((e) => e.path)).toEqual([path.join(root, 'a'), path.join(root, 'b')])
+    expect(await idx.remove('a')).toBe(true)
+    expect(fs.existsSync(path.join(root, 'a'))).toBe(false)
+    expect(await idx.evict(0, new Set())).toEqual(['b'])
+    expect(fs.existsSync(path.join(root, 'b'))).toBe(false)
+  })
+
+  it('never removes outside torrentDir for a malformed id', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ns-cache-bad-'))
+    const idx = new CacheIndex(openDb(':memory:'), () => 1, path.join(root, 'torrents'))
+    fs.mkdirSync(path.join(root, 'keep'))
+    idx.touch('../keep', '/whatever', 1)
+    expect(await idx.remove('../keep')).toBe(true)
+    expect(fs.existsSync(path.join(root, 'keep'))).toBe(true)
+  })
 })
