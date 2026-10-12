@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
 import Hls from 'hls.js'
 import { ApiError, api } from '../api.ts'
-import type { PlaybackStatus, ReleaseGroup, SessionInfo, StorageMode } from '../api.ts'
-import { apiUrl } from '../apiBase.ts'
+import type { Availability, PlaybackStatus, ReleaseGroup, SessionInfo, StorageMode } from '../api.ts'
+import { apiUrl, isTizen } from '../apiBase.ts'
 import { formatSpeed } from '../format.ts'
 import { keyAction } from '../nav/tvKeys.ts'
 import { Controls } from '../player/Controls.tsx'
@@ -12,10 +12,13 @@ import { AvPlayError, createAvPlayer, getAvPlay } from '../player/avplay.ts'
 import type { AvPlayer, AvTrack } from '../player/avplay.ts'
 import { detectCaps } from '../player/caps.ts'
 import { playerArrowAction, playerBackAction, shouldBlurOnHide } from '../player/keys.ts'
+import { subtitleLabel } from '../player/labels.ts'
 import { avMedia, videoMedia } from '../player/media.ts'
 import type { MediaControl } from '../player/media.ts'
 import { avAudioIndex, avTextIndex } from '../player/nativeTracks.ts'
 import { leaveSession, qualityUrl } from '../player/sessionFlow.ts'
+import { StatsPanel } from '../player/StatsPanel.tsx'
+import { statsVisible } from '../player/stats.ts'
 import { CueList, SubtitleFeeder } from '../player/subtitles.ts'
 
 const HLS_CONFIG = {
@@ -44,6 +47,26 @@ interface NativePlayback {
 
 /** Samsung AVPlay is present only in the Tizen app build (webapis.js). */
 const HAS_AVPLAY = getAvPlay() !== null
+
+/** Samsung TV app (body.tv): no on-screen back/volume/fullscreen; the stats panel follows the controls. */
+const TV = isTizen()
+
+/** Browser: the `i` key's stats-panel toggle, remembered per device. */
+const STATS_KEY = 'nstream.playerStats'
+function loadStatsPref(): boolean {
+  try {
+    return localStorage.getItem(STATS_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+function saveStatsPref(on: boolean): void {
+  try {
+    localStorage.setItem(STATS_KEY, on ? '1' : '0')
+  } catch {
+    /* storage unavailable: the toggle just isn't remembered */
+  }
+}
 
 const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 const isAborted = (e: unknown): boolean => e instanceof AvPlayError && e.aborted
@@ -87,6 +110,9 @@ export function Player() {
   const [subtitleId, setSubtitleId] = useState<string | null>(null)
   const [releases, setReleases] = useState<ReleaseGroup[]>([])
   const [title, setTitle] = useState('')
+  const [year, setYear] = useState<number | null>(null)
+  const [availability, setAvailability] = useState<Availability | null>(null)
+  const [statsOn, setStatsOn] = useState(loadStatsPref)
   const [panel, setPanel] = useState<Panel>(null)
   const [media, setMedia] = useState<MediaControl | null>(null)
   const [engine, setEngine] = useState<'hls' | 'avplay'>('hls')
@@ -267,7 +293,12 @@ export function Player() {
   }, [torrentParam, tParam, start, report])
 
   useEffect(() => {
-    api.movie(tmdbId).then((p) => { setReleases(p.releases.groups); setTitle(p.movie.title) }).catch(() => {})
+    api.movie(tmdbId).then((p) => {
+      setReleases(p.releases.groups)
+      setTitle(p.movie.title)
+      setYear(p.movie.year)
+      setAvailability(p.availability)
+    }).catch(() => {})
   }, [tmdbId])
 
   // Leave: save progress, stop the server session.
@@ -524,6 +555,7 @@ export function Player() {
     if (e.key === ' ') { e.preventDefault(); if (m.paused()) m.play(); else m.pause() }
     else if (e.key === 'f') toggleFullscreen()
     else if (e.key === 'm' && m.canVolume) m.setMuted(!m.muted())
+    else if (e.key === 'i' && !TV) { saveStatsPref(!statsOn); setStatsOn(!statsOn) }
   }
 
   useEffect(() => {
@@ -531,6 +563,10 @@ export function Player() {
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [])
+
+  const fallback = !!native?.fallbackReason
+  const effectiveMode = session && fallback ? (session.hlsTimeOffset > 0 ? 'remux' : 'transcode') : session?.mode
+  const activeSub = session?.subtitles.find((t) => t.id === subtitleId)
 
   const stalledNoPeers = buffering && bufferingSince !== null && Date.now() - bufferingSince > 30_000 && (status?.peers ?? 0) === 0
 
@@ -576,9 +612,9 @@ export function Player() {
         <Controls
           media={media}
           duration={session.duration}
-          mode={native?.fallbackReason ? (session.hlsTimeOffset > 0 ? 'remux' : 'transcode') : session.mode}
+          mode={effectiveMode ?? session.mode}
           modeReason={native?.fallbackReason ?? session.modeReason}
-          audioMode={session.audioMode}
+          audioMode={(fallback ? session.media?.fallbackOutput.audio : undefined) ?? session.audioMode}
           forced={forced}
           onForceTranscode={onForceTranscode}
           title={title}
@@ -596,6 +632,22 @@ export function Player() {
           onQuality={onQuality}
           onAudio={onAudio}
           onSubtitle={onSubtitle}
+          tv={TV}
+          stats={statsVisible(TV, statsOn) && (
+            <StatsPanel
+              media={media}
+              title={title}
+              year={year}
+              session={session}
+              mode={effectiveMode ?? session.mode}
+              modeReason={native?.fallbackReason ?? session.modeReason}
+              fallback={fallback}
+              engine={engine}
+              status={status}
+              availability={availability}
+              subtitle={activeSub ? subtitleLabel(activeSub) : null}
+            />
+          )}
         />
       )}
     </div>

@@ -19,12 +19,18 @@ import type { AudioTrack, MediaInfo, SubtitleTrack } from '../transcode/probe.ts
 import { planSegments, REMUX_TS_OFFSET } from '../transcode/remuxArgs.ts'
 import type { RemuxPlan } from '../transcode/remuxArgs.ts'
 import { pickAudio } from '../transcode/tracks.ts'
+import { activeEncoder } from '../transcode/encoders.ts'
+import type { Encoder } from '../transcode/encoders.ts'
 import { diskUsage } from './cacheIndex.ts'
 import type { CacheIndex } from './cacheIndex.ts'
 import { KeyedQueue } from './keyedQueue.ts'
 import { readFileKeyframes } from './keyframes.ts'
+import { encodedAheadSec, mediaSummary, releaseSummary } from './summary.ts'
+import type { MediaSummary, ReleaseSummary } from './summary.ts'
 import { SEED_USER, TorrentPool } from './torrentPool.ts'
 import type { PoolEntry } from './torrentPool.ts'
+
+export type { MediaSummary, OutputSummary, ReleaseSummary } from './summary.ts'
 
 export interface StartRequest {
   tmdbId: number
@@ -69,17 +75,30 @@ export interface SessionInfo {
    * raw stream time (possibly AVPlay) subtracts it. Does not apply to `directUrl`.
    */
   hlsTimeOffset: number
+  /** This viewer's display name (as the Torrents page shows it). */
+  clientName: string
+  /** Source file and chosen output (player stats panel). */
+  media: MediaSummary
+  /** The nCore release as last listed (seeders/leechers from that search); null when unknown. */
+  release: ReleaseSummary | null
 }
 
 export interface PlaybackStatus {
   sessionId: string
   peers: number
   downloadSpeed: number
+  uploadSpeed: number
   progress: number
   encoding: boolean
   paused: boolean
   segmentsDone: number
   lastError: string | null
+  /** Seconds of finished HLS segments ahead of the last known playhead; null when unknown (e.g. direct play). */
+  encodedAheadSec: number | null
+  /** Storage mode and (rolling) memory use of the torrent. */
+  storage: Pick<StorageStats, 'mode' | 'memoryBytes' | 'memoryLimitBytes' | 'spilledBytes'>
+  /** This session's rolling window (null in full mode / before a position is known). */
+  window: WindowInfo | null
 }
 
 /** One live playback session (Torrents page card). */
@@ -171,6 +190,8 @@ export interface ManagerDeps {
   idleMs?: number
   maxHeight?: number
   now?: () => number
+  /** Transcode backend (stats only); defaults to the one detected at startup. */
+  encoder?: () => Encoder
   /** Background failures (seeding restore). */
   onError?: (msg: string, err: unknown) => void
 }
@@ -411,6 +432,17 @@ export class PlaybackManager {
       audioMode: choice.audio,
       directUrl: choice.mode === 'direct' ? `/stream/${id}/file` : null,
       hlsTimeOffset: hlsChoice.mode === 'remux' ? REMUX_TS_OFFSET : 0,
+      clientName: session.clientName,
+      media: mediaSummary({
+        info: media,
+        audioIndex,
+        videoBytes: entry.torrent.video.length,
+        maxHeight: this.deps.maxHeight ?? 2160,
+        encoder: (this.deps.encoder ?? (() => activeEncoder().encoder))(),
+        choice,
+        fallback: hlsChoice,
+      }),
+      release: releaseSummary(this.deps.releases.find(req.torrentId)?.release),
     }
   }
 
@@ -489,15 +521,20 @@ export class PlaybackManager {
     const s = this.get(sessionId)
     const t = s.entry.torrent.stats()
     const h = this.hls(sessionId).status()
+    const { mode, memoryBytes, memoryLimitBytes, spilledBytes } = t.storage
     return {
       sessionId,
       peers: t.peers,
       downloadSpeed: t.downloadSpeed,
+      uploadSpeed: t.uploadSpeed,
       progress: t.progress,
       encoding: h.encoding,
       paused: h.paused,
       segmentsDone: h.segmentsDone,
       lastError: h.lastError,
+      encodedAheadSec: encodedAheadSec({ highestDone: h.highestDone, playhead: s.playhead, starts: s.segmentStarts, duration: s.info?.duration ?? 0 }),
+      storage: { mode, memoryBytes, memoryLimitBytes, spilledBytes },
+      window: s.entry.torrent.windowInfo(s.id),
     }
   }
 

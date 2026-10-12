@@ -11,10 +11,12 @@ import type { WindowInfo } from '../../src/torrent/rolling.ts'
 import type { Settings } from '../../src/settings/settings.ts'
 import type { MovieDetails } from '../../src/tmdb/client.ts'
 
-export type { CardMovie, Row, ReleasesPayload, Progress, PlaybackStatus, SessionInfo, Settings, MovieDetails, TorrentsPayload, ActiveSession, LiveTorrent, SeedingTorrent, StorageMode, StorageStats, WindowInfo }
+export type { CardMovie, Row, ReleasesPayload, Progress, PlaybackStatus, SessionInfo, Settings, MovieDetails, TorrentsPayload, ActiveSession, LiveTorrent, SeedingTorrent, StorageMode, StorageStats, WindowInfo, Availability }
 export type { Release } from '../../src/ncore/types.ts'
 export type { ReleaseGroup } from '../../src/ncore/ranking.ts'
 export type { AudioTrack, SubtitleTrack } from '../../src/transcode/probe.ts'
+export type { MediaSummary, OutputSummary, ReleaseSummary } from '../../src/playback/summary.ts'
+export type { Encoder } from '../../src/transcode/encoders.ts'
 
 export interface MoviePage {
   movie: MovieDetails

@@ -214,6 +214,32 @@ describe('PlaybackManager', () => {
     expect(mgr.status(s.sessionId)).toMatchObject({ peers: 3, progress: 0.1, encoding: true, segmentsDone: 4 })
   })
 
+  it('start returns a media + release summary for the stats panel', async () => {
+    const { mgr } = setup()
+    const s = await mgr.start({ tmdbId: 7, torrentId: '42', clientName: 'Samsung TV' })
+    expect(s.clientName).toBe('Samsung TV')
+    expect(s.release).toEqual({ name: 'Release.42', seeders: undefined, leechers: undefined, sizeBytes: undefined })
+    expect(s.media).toMatchObject({
+      container: 'matroska', videoCodec: 'h264', width: 1920, height: 1080, bitDepth: 8, hdr: false,
+      avgBitrate: Math.round((100 * 8) / 6000), sizeBytes: 100,
+      audio: { codec: 'ac3', channels: 6, lang: 'hun' },
+      output: { encoder: expect.any(String), height: 1080, videoBitrate: 8_000_000, audio: 'aac', audioChannels: 2 },
+    })
+  })
+
+  it('status adds upload speed, encoded-ahead seconds, storage and the session window', async () => {
+    const { mgr, opened } = setup()
+    const s = await mgr.start({ tmdbId: 7, torrentId: '42', startAt: 10 })
+    const t = opened.get('42')!
+    ;(t as { windowInfo: OpenedTorrent['windowInfo'] }).windowInfo = (owner) => (owner === s.sessionId ? { fromSec: 0, playheadSec: 10, toSec: 70, durationSec: 6000 } : null)
+    expect(mgr.status(s.sessionId)).toMatchObject({
+      uploadSpeed: 0,
+      encodedAheadSec: 14, // highestDone 3 → segment ends at 24 s, playhead 10 s
+      storage: { mode: 'rolling', memoryBytes: 0, memoryLimitBytes: 0, spilledBytes: 0 },
+      window: { fromSec: 0, toSec: 70 },
+    })
+  })
+
   it('end() stops encoder, closes torrent and records cache usage; idle sweep ends stale sessions', async () => {
     const { mgr, engine, sessions, cache, advance } = setup()
     const s = await mgr.start({ tmdbId: 1, torrentId: '42' })

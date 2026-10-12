@@ -4,6 +4,7 @@ import { api } from '../api.ts'
 import type { MoviePage, ReleasesPayload } from '../api.ts'
 import { Ambient } from '../components/Ambient.tsx'
 import { ReleasePicker } from '../components/ReleasePicker.tsx'
+import { TrailerModal } from '../components/TrailerModal.tsx'
 import { formatClock, formatRuntime } from '../format.ts'
 import { useAutoFocus } from '../nav/useAutoFocus.ts'
 
@@ -20,6 +21,12 @@ export function Movie() {
   // "Download & seed this one": starts from the default storage mode in settings.
   const [seed, setSeed] = useState<boolean | null>(null)
   const userPicked = useRef(false)
+  const [trailerOpen, setTrailerOpen] = useState(false)
+  const trailerBtn = useRef<HTMLButtonElement>(null)
+  const closeTrailer = () => {
+    setTrailerOpen(false)
+    trailerBtn.current?.focus()
+  }
 
   useEffect(() => {
     api.settings().then((s) => setSeed((cur) => cur ?? s.storageMode === 'full')).catch(() => {})
@@ -94,7 +101,7 @@ export function Movie() {
               onClick={() => setSeed((v) => !v)}>
               {seed ? '✓ ' : ''}Download &amp; seed this one
             </button>
-            {m.trailerKey && <a className="btn" href={`https://www.youtube.com/watch?v=${m.trailerKey}`} target="_blank" rel="noreferrer">Trailer</a>}
+            {m.trailerKey && <button ref={trailerBtn} className="btn" onClick={() => setTrailerOpen(true)}>Trailer</button>}
           </div>
         </div>
       </section>
@@ -114,6 +121,7 @@ export function Movie() {
           )}
         </div>
       </div>
+      {trailerOpen && m.trailerKey && <TrailerModal youtubeKey={m.trailerKey} title={m.title} onClose={closeTrailer} />}
     </main>
   )
 }
