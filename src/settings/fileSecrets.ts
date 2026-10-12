@@ -122,7 +122,14 @@ export function selectSecretStore(opts: {
     try {
       keyText = readFile(DOCKER_SECRET_KEY_PATH).trim() || null
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+      const code = (err as NodeJS.ErrnoException).code
+      if (code === 'EACCES' || code === 'EPERM') {
+        throw new Error(
+          `Cannot read the Docker secret ${DOCKER_SECRET_KEY_PATH} (${code}). The container runs as uid 1000: ` +
+            'make the secret file on the host readable by it, e.g. `chown 1000 <file>` (or `chmod 444`).',
+        )
+      }
+      if (code !== 'ENOENT') throw err
     }
   }
   if (!keyText) throw new Error(`No key for the encrypted secret store. ${KEY_HELP}`)

@@ -84,6 +84,13 @@ describe('parseSecretKey', () => {
 
 describe('selectSecretStore', () => {
   const k = key().toString('hex')
+  it('an unreadable Docker secret key file names the path and hints at chown 1000', () => {
+    const denied = () => {
+      throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+    }
+    expect(() => selectSecretStore({ platform: 'linux', env: {}, dataDir: dir, readFile: denied })).toThrow(/\/run\/secrets\/nstream_key.*chown 1000/s)
+  })
+
   const noFile = () => {
     throw Object.assign(new Error('nope'), { code: 'ENOENT' })
   }

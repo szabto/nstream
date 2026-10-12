@@ -1,5 +1,5 @@
-import fs from 'node:fs'
-import { loadConfig } from './config.ts'
+import { loadConfig, prepareDataDirs } from './config.ts'
+import { errText } from './log.ts'
 import { openDb } from './db/index.ts'
 import { buildApp } from './app.ts'
 import { SettingsStore, loadNcoreCookies, saveNcoreCookies, uploadLimitBytesPerSec } from './settings/settings.ts'
@@ -14,18 +14,19 @@ import { TorrentEngine } from './torrent/engine.ts'
 import { CacheIndex } from './playback/cacheIndex.ts'
 import { PlaybackManager } from './playback/manager.ts'
 
-const config = loadConfig()
-// stale HLS output and rolling-window spill files from a previous run are never valid
-fs.rmSync(config.hlsDir, { recursive: true, force: true })
-fs.rmSync(config.spillDir, { recursive: true, force: true })
-for (const dir of [config.dataDir, config.torrentDir, config.hlsDir]) fs.mkdirSync(dir, { recursive: true })
-const db = openDb(config.dbPath)
-
-const settings = new SettingsStore(db)
 const fatal = (err: unknown): never => {
   console.error(`nStream cannot start: ${err instanceof Error ? err.message : String(err)}`)
   process.exit(1)
 }
+const config = loadConfig()
+try {
+  prepareDataDirs(config)
+} catch (err) {
+  fatal(err)
+}
+const db = openDb(config.dbPath)
+
+const settings = new SettingsStore(db)
 // Keychain on macOS; AES-GCM file in the data dir elsewhere (Docker) — refuses to start without a key.
 const secretStore = (() => {
   try {
@@ -67,7 +68,7 @@ const manager = new PlaybackManager({
   hlsDir: config.hlsDir,
   internalBaseUrl: `http://127.0.0.1:${config.port}`,
   getSettings: () => settings.get(),
-  onError: (msg, err) => app.log.error({ err: String(err) }, msg),
+  onError: (msg, err) => app.log.error({ err: errText(err) }, msg),
 })
 const app = buildApp({
   config,
@@ -79,7 +80,7 @@ const app = buildApp({
 })
 
 setInterval(() => {
-  manager.sweepIdle().catch((err: unknown) => app.log.error({ err: String(err) }, 'idle sweep failed'))
+  manager.sweepIdle().catch((err: unknown) => app.log.error({ err: errText(err) }, 'idle sweep failed'))
 }, 30_000).unref()
 
 app.log.info({ encoder: encoderProbe.profile, secretStore: secretStore.kind }, 'transcode encoder / secret store')
