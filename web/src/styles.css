@@ -39,8 +39,13 @@ a.card:focus-visible, .card:focus-visible { outline-offset: 0; }
 
 /* Page-enter motion: every route's <main> is a freshly mounted DOM node (react-router swaps the
    whole matched <Route> element, and Movie remounts via key={id} on top of that — see App.tsx),
-   so this plain CSS animation replays exactly once per navigation with no JS wiring needed. */
-main { animation: page-enter var(--motion-med) ease-out both; }
+   so this plain CSS animation replays exactly once per navigation with no JS wiring needed.
+   fill-mode is `backwards` only (never `forwards`/`both`): once the animation ends, <main> must
+   drop back to having no transform at all — any transform value left behind (even an inert
+   translateY(0)) turns it into the containing block for `position: fixed` descendants, which
+   would break Ambient's (portaled) + Nav's + Player's viewport-fixed layers if they ever ended
+   up nested under a <main> again. */
+main { animation: page-enter var(--motion-med) ease-out backwards; }
 @keyframes page-enter { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: translateY(0); } }
 
 /* Respect the user's OS-level motion preference: collapse every CSS animation/transition to
@@ -110,12 +115,16 @@ label { display: grid; gap: 6px; font-size: 14px; }
    regardless of how bright the current backdrop is, fading to the solid page background toward
    the bottom. */
 .ambient { position: fixed; inset: 0; z-index: 0; overflow: hidden; }
+/* Only the visible (front) layer runs the Ken Burns zoom — giving the hidden back layer the same
+   `animation` would double the TV's GPU work for a layer nobody can see. Scoping the animation to
+   `.is-front` also means it cleanly restarts from scale(1) every time a layer becomes front again
+   (gaining the class re-applies the animation from its first keyframe), rather than resuming
+   mid-cycle from wherever a paused animation left off. */
 .ambient__layer {
   position: absolute; inset: 0; background-size: cover; background-position: center top; opacity: 0;
   transition: opacity var(--motion-slow) ease-in-out;
-  animation: kenburns var(--motion-kenburns) ease-in-out infinite alternate;
 }
-.ambient__layer.is-front { opacity: 1; }
+.ambient__layer.is-front { opacity: 1; animation: kenburns var(--motion-kenburns) ease-in-out infinite alternate; }
 .ambient__scrim { position: absolute; inset: 0; background: linear-gradient(to bottom, rgba(10,10,10,.1) 0%, rgba(10,10,10,.55) 45%, var(--bg) 78%, var(--bg) 100%); }
 @keyframes kenburns { from { transform: scale(1); } to { transform: scale(1.06); } }
 
@@ -138,7 +147,7 @@ label { display: grid; gap: 6px; font-size: 14px; }
 .row__wrap { position: relative; }
 .row__track { display: flex; gap: 8px; overflow-x: auto; scroll-snap-type: x mandatory; scroll-behavior: smooth; padding: 8px var(--gutter) 24px; scrollbar-width: none; }
 .row__track::-webkit-scrollbar { display: none; }
-.row__arrow { position: absolute; top: 8px; bottom: 24px; width: var(--gutter); z-index: 3; border: 0; background: rgba(20,20,20,.6); font-size: 40px; cursor: pointer; opacity: 0; transition: opacity var(--motion-fast), transform var(--motion-fast) ease-out; }
+.row__arrow { position: absolute; top: 8px; bottom: 24px; width: var(--gutter); z-index: 3; border: 0; background: rgba(20,20,20,.6); font-size: 40px; cursor: pointer; opacity: 0; }
 .row__wrap:hover .row__arrow { opacity: 1; }
 .row__arrow:focus-visible { opacity: 1; }
 .row__arrow--left { left: 0; } .row__arrow--right { right: 0; }

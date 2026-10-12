@@ -28,7 +28,10 @@ export function Row({
   const ref = useRef<HTMLDivElement>(null)
   const items = apply(row.items)
   if (items.length === 0) return null
-  const scroll = (dir: 1 | -1) => ref.current?.scrollBy({ left: dir * ref.current.clientWidth * 0.9, behavior: 'smooth' })
+  const scroll = (dir: 1 | -1) => {
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ref.current?.scrollBy({ left: dir * ref.current.clientWidth * 0.9, behavior: reduceMotion ? 'auto' : 'smooth' })
+  }
   const handleFocusChange = (movie: CardMovie | null, index: number) => {
     onFocusMovie?.(movie)
     if (!movie) return

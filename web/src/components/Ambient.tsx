@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { tmdbImage } from '../format.ts'
 
 interface AmbientMovie {
@@ -20,6 +21,12 @@ interface LayerState {
  * browsers without it), so a slow network never shows a blank/empty frame mid-swap. On first
  * mount (e.g. the Movie page, which never changes `movie`) this plays as a plain fade-in from
  * nothing — exactly the "fade in on load" behaviour that page wants.
+ *
+ * Rendered via a portal straight onto `document.body`, never as a plain child of a page's
+ * `<main>` — `<main>` plays a page-enter CSS animation on mount, and *any* non-`none` transform
+ * on an ancestor (even a finished/filled one) turns it into the containing block for this layer's
+ * `position: fixed`, breaking the "fixed to the viewport" behaviour entirely. A portal makes that
+ * independent of whatever `<main>`'s own animation does.
  */
 export function Ambient({ movie }: { movie: AmbientMovie | null }) {
   const src = tmdbImage(movie?.backdropPath ?? null, 'w1280')
@@ -54,11 +61,12 @@ export function Ambient({ movie }: { movie: AmbientMovie | null }) {
     }
   }, [src])
 
-  return (
+  return createPortal(
     <div className="ambient" aria-hidden="true">
       <div className={`ambient__layer ${state.front === 0 ? 'is-front' : ''}`} style={state.layers[0] ? { backgroundImage: `url(${state.layers[0]})` } : undefined} />
       <div className={`ambient__layer ${state.front === 1 ? 'is-front' : ''}`} style={state.layers[1] ? { backgroundImage: `url(${state.layers[1]})` } : undefined} />
       <div className="ambient__scrim" />
-    </div>
+    </div>,
+    document.body,
   )
 }
