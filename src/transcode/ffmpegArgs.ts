@@ -65,7 +65,6 @@ export function buildFfmpegArgs(job: TranscodeJob): string[] {
     '-maxrate', `${Math.round(kbps * 1.5)}k`,
     '-bufsize', `${kbps * 2}k`,
     '-force_key_frames', `expr:gte(t,(n_forced+${S})*${SEGMENT_SECONDS})`,
-    '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709',
   )
 
   if (job.audioIndex !== null) args.push('-map', `0:a:${job.audioIndex}`, '-c:a', 'aac', '-ac', '2', '-b:a', '192k')

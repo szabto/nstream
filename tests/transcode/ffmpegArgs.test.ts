@@ -41,6 +41,9 @@ describe('buildFfmpegArgs', () => {
     expect(after(a, '-hls_flags')).toBe('temp_file')
     expect(after(a, '-hls_segment_filename')).toBe('/tmp/run/seg%d.ts')
     expect(a).toEqual(expect.arrayContaining(['-muxdelay', '0', '-muxpreload', '0']))
+    expect(a).not.toContain('-color_primaries')
+    expect(a).not.toContain('-color_trc')
+    expect(a).not.toContain('-colorspace')
   })
 
   it('restart at segment 7 seeks to 42 s and offsets keyframes', () => {
@@ -54,6 +57,9 @@ describe('buildFfmpegArgs', () => {
   it('HDR source tone-maps to bt709 in scale_vt and caps resolution', () => {
     const a = buildFfmpegArgs(job({ info: info('hevc', 3840, 2160, true), maxHeight: 1080 }))
     expect(after(a, '-vf')).toBe('scale_vt=w=1920:h=1080:color_matrix=bt709:color_primaries=bt709:color_transfer=bt709')
+    expect(a).not.toContain('-color_primaries')
+    expect(a).not.toContain('-color_trc')
+    expect(a).not.toContain('-colorspace')
   })
 
   it('software-decoded codecs use CPU scale and no hwaccel', () => {
