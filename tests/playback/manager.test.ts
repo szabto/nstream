@@ -1,127 +1,14 @@
 import { describe, it, expect, vi } from 'vitest'
-import { Readable } from 'node:stream'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
-import { openDb } from '../../src/db/index.ts'
-import { ProgressStore } from '../../src/library/progress.ts'
-import { CacheIndex } from '../../src/playback/cacheIndex.ts'
-import { PlaybackManager } from '../../src/playback/manager.ts'
-import type { HlsLike } from '../../src/playback/manager.ts'
-import type { OpenOptions, OpenedTorrent } from '../../src/torrent/engine.ts'
-import type { MediaInfo } from '../../src/transcode/probe.ts'
-import type { HlsSessionOptions } from '../../src/transcode/hlsSession.ts'
-import type { Release } from '../../src/ncore/types.ts'
 import { NotFoundError, TranscodeLimitError } from '../../src/errors.ts'
 import { KeyframeTimeoutError } from '../../src/playback/keyframes.ts'
-import { segmentAt as planSegmentAt } from '../../src/transcode/remuxArgs.ts'
+import type { OpenedTorrent } from '../../src/torrent/engine.ts'
 import type { ClientCaps } from '../../src/transcode/modes.ts'
+import { info, setup } from '../helpers/manager.ts'
 
 const every2s = (until: number) => Array.from({ length: until / 2 }, (_, i) => i * 2)
 const TIZEN: ClientCaps = { client: 'tizen', video: ['h264', 'hevc', 'hevc10'], hdr: true, audio: ['aac', 'ac3', 'eac3'], containers: ['mkv', 'mp4'] }
-
-const fakeRelease = (name: string): Release => ({ name } as unknown as Release)
-
-const info: MediaInfo = {
-  duration: 6000,
-  container: 'matroska',
-  bitRate: null,
-  startTime: 0,
-  video: { codec: 'h264', width: 1920, height: 1080, hdr: false, bitDepth: 8, dvProfile: null, dvCompatId: null, pixFmt: 'yuv420p' },
-  audio: [
-    { index: 0, lang: 'eng', codec: 'ac3', profile: null, channels: 6, title: null, isDefault: true },
-    { index: 1, lang: 'hun', codec: 'ac3', profile: null, channels: 6, title: null, isDefault: false },
-  ],
-  subtitles: [
-    { id: 'emb-0', index: 0, lang: 'hun', codec: 'subrip', title: null, forced: false, kind: 'text', external: false },
-    { id: 'emb-1', index: 1, lang: 'eng', codec: 'hdmv_pgs_subtitle', title: null, forced: false, kind: 'image', external: false },
-  ],
-}
-
-type FakeTorrent = OpenedTorrent & {
-  counters: { received: number; uploaded: number }
-  setWindow: ReturnType<typeof vi.fn>
-  clearWindow: ReturnType<typeof vi.fn>
-  setMemoryLimit: ReturnType<typeof vi.fn>
-}
-
-function fakeTorrent(key: string, dir: string, mode: 'rolling' | 'full' = 'full'): FakeTorrent {
-  const counters = { received: 6, uploaded: 4 }
-  return {
-    key, infoHash: `hash-${key}`, dir, mode, readAheadSec: 60, torrentFile: Buffer.from(`torrent-${key}`), counters,
-    setWindow: vi.fn(),
-    clearWindow: vi.fn(),
-    windowInfo: () => null,
-    setMemoryLimit: vi.fn(),
-    files: [{ name: 'movie.mkv', path: 'M/movie.mkv', length: 100 }, { name: 'movie.hun.srt', path: 'M/movie.hun.srt', length: 10 }],
-    videoIndex: 0,
-    video: { name: 'movie.mkv', length: 100, createReadStream: () => Readable.from([Buffer.alloc(1)]) },
-    subtitles: [{ index: 1, name: 'movie.hun.srt' }],
-    readFile: async () => Buffer.from('1\n00:00:01,000 --> 00:00:02,000\nSzia\n'),
-    stats: () => ({
-      peers: 3, downloadSpeed: 1000, uploadSpeed: 0, progress: 0.1, downloaded: 10, uploaded: counters.uploaded, received: counters.received, pieceMap: new Array(100).fill(0.5),
-      storage: { mode, memoryBytes: 0, memoryLimitBytes: 0, spilledBytes: 0, window: null },
-    }),
-    addPeer: () => {},
-  }
-}
-
-function setup(over: { settings?: Record<string, unknown> } = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ns-mgr-'))
-  const db = openDb(':memory:')
-  const progress = new ProgressStore(db)
-  const cache = new CacheIndex(db, Date.now, path.join(root, 't'))
-  const sessions: { opts: HlsSessionOptions; hls: HlsLike & { stop: ReturnType<typeof vi.fn>; prewarm: ReturnType<typeof vi.fn> } }[] = []
-  // Like the real engine: open() is idempotent per key (whatever mode is asked for) until close().
-  const opened = new Map<string, FakeTorrent>()
-  const engine = {
-    open: vi.fn(async (_buf: Buffer, key: string, opts?: OpenOptions) => {
-      fs.mkdirSync(path.join(root, 't', key), { recursive: true })
-      const t = opened.get(key) ?? fakeTorrent(key, path.join(root, 't', key), opts?.mode ?? 'full')
-      opened.set(key, t)
-      return t
-    }),
-    close: vi.fn(async (key: string) => void opened.delete(key)),
-  }
-  const ncore = { downloadTorrent: vi.fn(async () => Buffer.from('d4:infoe')) }
-  const errors: string[] = []
-  const probe = vi.fn(async (): Promise<MediaInfo> => info)
-  // Default: no keyframe index → the transcode path (what every pre-Task-21 test assumes).
-  const readKeyframes = vi.fn(async (): Promise<number[] | null> => null)
-  let now = 0
-  const mgr = new PlaybackManager({
-    releases: {
-      downloadUrl: (id: string) => (id === 'missing' ? null : `https://ncore.pro/torrents.php?action=download&id=${id}&key=0`),
-      find: (id: string) => ({ tmdbId: 603, release: fakeRelease(`Release.${id}`) }),
-    },
-    ncore,
-    engine,
-    progress,
-    cache,
-    hlsDir: path.join(root, 'hls'),
-    internalBaseUrl: 'http://127.0.0.1:8080',
-    getSettings: () => ({ lang: 'hu' as const, cacheLimitGb: 100, ...over.settings }),
-    onError: (msg) => void errors.push(msg),
-    probe,
-    readKeyframes,
-    createSession: (opts) => {
-      const hls = {
-        playlist: () => '#EXTM3U',
-        segmentAt: (t: number) => (opts.remux ? planSegmentAt(opts.remux.plan.starts, t) : Math.floor(t / 6)),
-        prewarm: vi.fn(),
-        getSegment: vi.fn(async (n: number) => `/seg${n}.ts`),
-        subtitleVtt: (i: number) => `WEBVTT\n\nemb ${i}`,
-        status: () => ({ encoding: true, paused: false, startSegment: 0, highestDone: 3, segmentsDone: 4, lastError: null }),
-        stop: vi.fn(async () => {}),
-      }
-      sessions.push({ opts, hls })
-      return hls
-    },
-    idleMs: 1000,
-    now: () => now,
-  })
-  return { mgr, engine, opened, ncore, errors, probe, readKeyframes, sessions, progress, cache, root, advance: (ms: number) => { now += ms } }
-}
 
 describe('PlaybackManager', () => {
   it('start: downloads torrent, probes the internal URL, picks language audio, lists external subs', async () => {
@@ -248,9 +135,9 @@ describe('PlaybackManager', () => {
     await mgr.sweepIdle()
     expect(engine.close).not.toHaveBeenCalled()
     advance(1500)
-    await mgr.sweepIdle()
+    await mgr.sweepIdle() // starts the ends; doesn't wait for them
+    await vi.waitFor(() => expect(engine.close).toHaveBeenCalledWith('42'))
     expect(sessions[0].hls.stop).toHaveBeenCalled()
-    expect(engine.close).toHaveBeenCalledWith('42')
     expect(cache.all().map((e) => e.torrentId)).toEqual(['42'])
     expect(() => mgr.file(s.sessionId)).toThrow(NotFoundError)
   })
@@ -799,9 +686,57 @@ describe('PlaybackManager with several viewers (clients)', () => {
     mgr.status(b.sessionId)
     advance(800)
     await mgr.sweepIdle()
-    expect(() => mgr.status(a.sessionId)).toThrow(NotFoundError)
+    await vi.waitFor(() => expect(() => mgr.status(a.sessionId)).toThrow(NotFoundError))
     expect(() => mgr.status(b.sessionId)).not.toThrow()
     expect(engine.close).not.toHaveBeenCalled()
+  })
+
+  it('the idle sweep is not held up by a stuck client: seeding transfers are flushed and the sweep returns', async () => {
+    const { mgr, cache, opened, sessions, advance } = setup()
+    const seed = await mgr.start({ tmdbId: 2, torrentId: '43', ...B, storageMode: 'full' })
+    await mgr.end(seed.sessionId)
+    const a = await mgr.start({ tmdbId: 1, torrentId: '42', ...A })
+    // A's encoder never stops: ending its stale session hangs on A's queue.
+    sessions[1].hls.stop.mockImplementation(() => new Promise(() => {}))
+    opened.get('43')!.counters.uploaded = 1004
+    advance(5000)
+    await mgr.sweepIdle()
+    expect(cache.all().find((e) => e.torrentId === '43')).toMatchObject({ uploadedBytes: 1004 })
+    await vi.waitFor(() => expect(() => mgr.status(a.sessionId)).toThrow(NotFoundError)) // its end started
+    // A second sweep doesn't queue a second end behind the stuck one.
+    await mgr.sweepIdle()
+    expect(sessions[1].hls.stop).toHaveBeenCalledTimes(1)
+  })
+
+  it('"Download & seed" does not reopen a rolling torrent while another client\'s start of it is still queued (pool users, not live sessions)', async () => {
+    const { mgr, engine, opened, sessions } = setup()
+    await mgr.start({ tmdbId: 1, torrentId: '43', ...A })
+    const b1 = await mgr.start({ tmdbId: 1, torrentId: '42', ...B })
+    expect(opened.get('42')!.mode).toBe('rolling')
+    // A switches to 42, but its old session's encoder is slow to stop: A's claim on 42 is
+    // registered while A's start waits on its queue (not yet a live session).
+    let stopA: () => void = () => {}
+    sessions[0].hls.stop.mockImplementation(() => new Promise<void>((r) => (stopA = r)))
+    const aStart = mgr.start({ tmdbId: 1, torrentId: '42', ...A })
+    await new Promise((r) => setTimeout(r, 0))
+    // B restarts with "Download & seed": its own old session ends, but A is about to read 42.
+    await mgr.start({ tmdbId: 1, torrentId: '42', ...B, storageMode: 'full' })
+    expect(engine.close).not.toHaveBeenCalledWith('42')
+    expect(opened.get('42')!.mode).toBe('rolling')
+    stopA()
+    await aStart
+    void b1
+  })
+
+  it('a getSettings() failure during start leaves no claim behind', async () => {
+    const settings: Record<string, unknown> = {}
+    let boom = false
+    Object.defineProperty(settings, 'storageMode', { enumerable: true, get: () => { if (boom) throw new Error('settings db locked'); return 'rolling' } })
+    const { mgr } = setup({ settings })
+    boom = true
+    await expect(mgr.start({ tmdbId: 1, torrentId: '42', ...A })).rejects.toThrow('settings db locked')
+    boom = false
+    expect(await mgr.removeCached('42')).toBe('not_found') // not 'active'
   })
 
   it('a start stuck on one client does not hold up another client', async () => {

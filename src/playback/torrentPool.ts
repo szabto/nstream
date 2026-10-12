@@ -6,6 +6,16 @@ import { KeyedQueue } from './keyedQueue.ts'
 /** The pool user that keeps a full-mode torrent open to seed it. */
 export const SEED_USER = 'seed'
 
+/** The pool user of a background download (spec §16.2). */
+export function downloadUser(torrentId: string): string {
+  return `download:${torrentId}`
+}
+
+/** Seeding / downloading: keeps a torrent open but never reads its file (unlike a playback session). */
+export function isBackgroundUser(user: string): boolean {
+  return user === SEED_USER || user.startsWith('download:')
+}
+
 /**
  * One open torrent, shared by every user of the release. The object stays the same while the
  * torrent is open (a reopen in another mode replaces `torrent` in place), so sessions keep a
@@ -33,7 +43,7 @@ export interface TorrentPoolDeps {
 
 /**
  * Reference-counted open torrents. Users are opaque strings: a playback session id (also while
- * its start is still in flight), SEED_USER, and later 'download:<id>'. A torrent with users must
+ * its start is still in flight), SEED_USER, and downloadUser(id). A torrent with users must
  * not be deleted or evicted; whoever removes the last user closes it (see the manager).
  *
  * Opening, closing and mode switches of one torrent are serialized with `withLock()`; user
@@ -75,6 +85,15 @@ export class TorrentPool {
 
   hasUser(torrentId: string, user: string): boolean {
     return this.users.get(torrentId)?.has(user) ?? false
+  }
+
+  /**
+   * Some playback session reads it (or a start of one is in flight), other than `except`. Seeding
+   * and downloads don't read: a torrent with only those can be reopened in another mode.
+   */
+  hasReaders(torrentId: string, except?: string): boolean {
+    for (const u of this.usersOf(torrentId)) if (u !== except && !isBackgroundUser(u)) return true
+    return false
   }
 
   /** Torrents with at least one user (open, or being opened): never deleted or evicted. */

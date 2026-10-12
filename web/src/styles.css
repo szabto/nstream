@@ -196,6 +196,7 @@ label { display: grid; gap: 6px; font-size: 14px; }
 .card__watched { position: absolute; top: 8px; right: 8px; width: 24px; height: 24px; border-radius: 50%; background: var(--ok); color: #000; display: grid; place-items: center; font-weight: 800; font-size: 13px; }
 .card__avail { position: absolute; top: 8px; left: 8px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; padding: 3px 6px; border-radius: 3px; background: rgba(0,0,0,.75); }
 .card__avail.is-on { color: var(--ok); } .card__avail.is-off { color: var(--muted); }
+.card__download { text-transform: none; color: var(--text); }
 .card__progress { position: absolute; left: 8px; right: 8px; bottom: 8px; height: 4px; background: rgba(255,255,255,.3); border-radius: 2px; }
 .card__progress span { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
 
@@ -376,3 +377,8 @@ body.tv .stats__row { grid-template-columns: 150px 1fr; }
   .torrents__table { font-size: 12px; }
   .torrents__table th:nth-child(2), .torrents__table td:nth-child(2) { display: none; }
 }
+
+/* Background downloads */
+.movie__download { align-self: center; }
+.movie__download-note { align-self: center; font-size: 13px; }
+.download-card .bar { height: 6px; }

@@ -7,6 +7,7 @@ import { saveAvailability } from '../../src/library/availability.ts'
 import { registerBrowseRoutes } from '../../src/api/browse.ts'
 import type { MovieSummary } from '../../src/tmdb/client.ts'
 import { NotConfiguredError } from '../../src/errors.ts'
+import { DownloadStore } from '../../src/playback/downloads.ts'
 
 const m = (id: number, backdrop: string | null = '/b.jpg'): MovieSummary => ({
   id, title: `M${id}`, originalTitle: `M${id}`, year: 2020, overview: '', posterPath: '/p.jpg', backdropPath: backdrop, rating: 7, genreIds: [],
@@ -47,6 +48,19 @@ describe('browse API', () => {
     const trending = body.rows[1].items
     expect(trending[1]).toMatchObject({ id: 2, availability: { available: true, checkedAt: 123 }, progress: null })
     expect(trending[0].availability).toBeNull()
+    expect(trending[0].download).toBeNull()
+  })
+
+  it('cards carry the movie\'s background download state and progress', async () => {
+    const { app, db } = setup()
+    const store = new DownloadStore(db, () => 1)
+    store.insert({ torrentId: '42', tmdbId: 2, name: 'R', sizeBytes: 10, state: 'active' })
+    store.update('42', { progress: 0.45 })
+    store.insert({ torrentId: '43', tmdbId: 7, name: 'R', sizeBytes: 10, state: 'complete' })
+    store.update('43', { progress: 1 })
+    const trending = (await app.inject('/api/browse/home')).json().rows.find((r: { id: string }) => r.id === 'trending').items
+    expect(trending[1].download).toEqual({ torrentId: '42', state: 'active', progress: 0.45 })
+    expect((await app.inject('/api/search?q=x')).json().results[0].download).toEqual({ torrentId: '43', state: 'complete', progress: 1 })
   })
 
   it('home: surfaces configuration errors when every row fails', async () => {

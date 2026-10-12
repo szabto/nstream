@@ -5,6 +5,7 @@ import { getAvailability } from '../library/availability.ts'
 import type { ProgressStore } from '../library/progress.ts'
 import type { ReleaseService, ReleaseSnapshot } from '../library/releases.ts'
 import { groupByResolution, pickDefault } from '../ncore/ranking.ts'
+import { downloadBadges } from '../playback/downloads.ts'
 import type { RankPrefs, ReleaseGroup } from '../ncore/ranking.ts'
 import type { TmdbClient } from '../tmdb/client.ts'
 
@@ -42,6 +43,7 @@ export function registerMovieRoutes(app: FastifyInstance, deps: MoviesDeps): voi
       releases: payload(releases.cached(id), getPrefs()),
       progress: progress.get(id),
       availability: getAvailability(db, [id]).get(id) ?? null,
+      download: downloadBadges(db, [id]).get(id) ?? null,
     }
   })
 

@@ -44,7 +44,7 @@ export function Settings() {
     ...BITRATE_PRESETS.map((p) => ({ label: `${p.label} (${p.mbps} Mbit/s)`, mbps: p.mbps })),
     ...(current ? [{ label: `${current.name} (${current.mbps.toFixed(1)} Mbit/s)`, mbps: current.mbps }] : []),
   ]
-  const intField = (key: 'memoryLimitMb' | 'readAheadSec' | 'keepBehindSec' | 'uploadLimitKbps' | 'maxTranscodes') => ({
+  const intField = (key: 'memoryLimitMb' | 'readAheadSec' | 'keepBehindSec' | 'uploadLimitKbps' | 'maxTranscodes' | 'maxActiveDownloads') => ({
     defaultValue: s[key],
     onBlur: (e: FocusEvent<HTMLInputElement>) => {
       const v = Math.round(Number(e.target.value))
@@ -133,6 +133,12 @@ export function Settings() {
         <label>Cache limit (GB)
           <input type="number" min={5} max={10000} defaultValue={s.cacheLimitGb} onBlur={(e) => save({ cacheLimitGb: Number(e.target.value) })} />
         </label>
+        <label>Simultaneous background downloads (1–10)
+          <input type="number" min={1} max={10} {...intField('maxActiveDownloads')} />
+        </label>
+        <p className="muted settings__hint">
+          “Download for later” downloads run this many at a time; the rest wait in the queue. Downloads, and what is seeding, are never evicted from the cache.
+        </p>
         <button className="btn" onClick={async () => setNote(`Removed ${(await api.clearCache()).removed.length} cached torrents`)}>Clear cache</button>
       </section>
       <section>

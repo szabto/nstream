@@ -3,6 +3,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { api } from '../api.ts'
 import type { MoviePage, ReleasesPayload } from '../api.ts'
 import { Ambient } from '../components/Ambient.tsx'
+import { DownloadButton } from '../components/DownloadButton.tsx'
 import { ReleasePicker } from '../components/ReleasePicker.tsx'
 import { TrailerModal } from '../components/TrailerModal.tsx'
 import { formatClock, formatRuntime } from '../format.ts'
@@ -101,6 +102,7 @@ export function Movie() {
               onClick={() => setSeed((v) => !v)}>
               {seed ? '✓ ' : ''}Download &amp; seed this one
             </button>
+            <DownloadButton key={tmdbId} tmdbId={tmdbId} torrentId={selected} initial={page.download} />
             {m.trailerKey && <button ref={trailerBtn} className="btn" onClick={() => setTrailerOpen(true)}>Trailer</button>}
           </div>
         </div>

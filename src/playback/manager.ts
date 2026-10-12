@@ -24,13 +24,19 @@ import type { Encoder } from '../transcode/encoders.ts'
 import { diskUsage } from './cacheIndex.ts'
 import type { CacheIndex } from './cacheIndex.ts'
 import { KeyedQueue } from './keyedQueue.ts'
+import { DownloadQueue } from './downloads.ts'
+import type { DownloadStore } from './downloads.ts'
 import { readFileKeyframes } from './keyframes.ts'
+import { liveTorrentRows, seedingRows, sessionRows } from './status.ts'
+import type { ActiveSession, HlsLike, LiveSession, LiveTorrent, SeedingTorrent } from './status.ts'
 import { encodedAheadSec, mediaSummary, releaseSummary } from './summary.ts'
 import type { MediaSummary, ReleaseSummary } from './summary.ts'
-import { SEED_USER, TorrentPool } from './torrentPool.ts'
+import { SEED_USER, TorrentPool, downloadUser, isBackgroundUser } from './torrentPool.ts'
 import type { PoolEntry } from './torrentPool.ts'
 
 export type { MediaSummary, OutputSummary, ReleaseSummary } from './summary.ts'
+export type { ActiveSession, HlsLike, LiveTorrent, SeedingTorrent } from './status.ts'
+export type { DownloadBadge, DownloadInfo, DownloadState } from './downloads.ts'
 
 export interface StartRequest {
   tmdbId: number
@@ -101,65 +107,6 @@ export interface PlaybackStatus {
   window: WindowInfo | null
 }
 
-/** One live playback session (Torrents page card). */
-export interface ActiveSession {
-  sessionId: string
-  clientName: string
-  tmdbId: number
-  torrentId: string
-  /** Null while the start is still probing. */
-  mode: PlaybackMode | null
-  /** Last known playhead (s). */
-  position: number
-  duration: number
-  encoding: boolean
-  paused: boolean
-  segmentsDone: number
-  /** This session's rolling window (null in full mode / before a position is known). */
-  window: WindowInfo | null
-}
-
-/** An open torrent that at least one session is playing, with live stats. */
-export interface LiveTorrent {
-  torrentId: string
-  tmdbId: number | null
-  name: string | null
-  sizeBytes: number
-  peers: number
-  downloadSpeed: number
-  uploadSpeed: number
-  progress: number
-  downloaded: number
-  uploaded: number
-  pieceMap: number[]
-  lifetimeDownloaded: number
-  lifetimeUploaded: number
-  ratio: number
-  /** Media duration (s) once probed; 0 before. */
-  durationSec: number
-  storage: StorageStats
-  /** Keeps seeding after the sessions end (full mode). */
-  seeding: boolean
-  /** Sessions playing it. */
-  viewers: number
-}
-
-export interface SeedingTorrent {
-  torrentId: string
-  tmdbId: number | null
-  name: string | null
-  sizeBytes: number
-  progress: number
-  peers: number
-  downloadSpeed: number
-  uploadSpeed: number
-  lifetimeDownloaded: number
-  lifetimeUploaded: number
-  ratio: number
-  /** Some session is playing it as well. */
-  active: boolean
-}
-
 export interface WindowSettings {
   memoryLimitMb?: number
   readAheadSec?: number
@@ -167,9 +114,9 @@ export interface WindowSettings {
   storageMode?: StorageMode
   /** Concurrent transcode sessions allowed (default 3); direct/remux don't count. */
   maxTranscodes?: number
+  /** Background downloads running at once (default 3). */
+  maxActiveDownloads?: number
 }
-
-export type HlsLike = Pick<HlsSession, 'playlist' | 'segmentAt' | 'prewarm' | 'getSegment' | 'subtitleVtt' | 'status' | 'stop'>
 
 export interface ManagerDeps {
   releases: Pick<ReleaseService, 'downloadUrl' | 'find'>
@@ -177,6 +124,8 @@ export interface ManagerDeps {
   engine: Pick<TorrentEngine, 'open' | 'close'>
   progress: ProgressStore
   cache: CacheIndex
+  /** Background downloads (persisted queue). */
+  downloadStore: DownloadStore
   hlsDir: string
   internalBaseUrl: string
   getSettings: () => { lang: Lang; cacheLimitGb: number } & WindowSettings
@@ -192,29 +141,11 @@ export interface ManagerDeps {
   now?: () => number
   /** Transcode backend (stats only); defaults to the one detected at startup. */
   encoder?: () => Encoder
-  /** Background failures (seeding restore). */
+  /** Background failures (seeding / download restore, downloads, idle sweep). */
   onError?: (msg: string, err: unknown) => void
 }
 
-interface Session {
-  id: string
-  clientId: string
-  clientName: string
-  tmdbId: number
-  torrentId: string
-  /** The shared open torrent (its `torrent` is replaced in place on a mode switch). */
-  entry: PoolEntry
-  info: MediaInfo | null
-  subtitles: SubtitleTrack[]
-  hls: HlsLike | null
-  /** Chosen playback mode; null until probed. Transcodes count against `maxTranscodes`. */
-  mode: PlaybackMode | null
-  lastSeen: number
-  /** Movie time this session's rolling window is centred on (null until known). */
-  playhead: number | null
-  /** Segment start times of a remux session (null: fixed SEGMENT_SECONDS segments). */
-  segmentStarts: number[] | null
-}
+type Session = LiveSession
 
 const GB = 1024 ** 3
 const MB = 1024 ** 2
@@ -260,6 +191,10 @@ export class PlaybackManager {
   private readonly byClient = new Map<string, string>()
   /** Start/end of one client run in order; different clients run concurrently. */
   private readonly clients = new KeyedQueue()
+  /** Sessions whose idle end is queued (a stuck client queue must not pile up more ends). */
+  private readonly ending = new Set<string>()
+  /** Background downloads (spec §16.2), sharing the torrent pool with the sessions. */
+  readonly downloads: DownloadQueue
 
   constructor(deps: ManagerDeps) {
     this.deps = deps
@@ -275,6 +210,18 @@ export class PlaybackManager {
         return { mode, readAheadSec: s.readAheadSec ?? 60, keepBehindSec: s.keepBehindSec ?? 60 }
       },
       memoryTotalBytes: () => (deps.getSettings().memoryLimitMb ?? 2048) * MB,
+    })
+    this.downloads = new DownloadQueue({
+      store: deps.downloadStore,
+      pool: this.pool,
+      cache: deps.cache,
+      release: (id) => deps.releases.find(id)?.release ?? null,
+      fetchTorrent: (id) => this.fetchTorrent(id),
+      releaseUserLocked: (id, user) => this.releaseLocked(id, user),
+      removeFiles: (id) => this.removeCached(id),
+      getSettings: () => deps.getSettings(),
+      now: this.now,
+      onError: deps.onError,
     })
   }
 
@@ -292,13 +239,15 @@ export class PlaybackManager {
   }
 
   private async startInner(req: StartRequest, clientId: string, id: string): Promise<SessionInfo> {
-    const settings = this.deps.getSettings()
-    const wantFull = (req.storageMode ?? settings.storageMode ?? 'rolling') === 'full'
-
-    const prevId = this.byClient.get(clientId)
-    const prev = prevId ? this.live.get(prevId) : undefined
+    let settings: ReturnType<ManagerDeps['getSettings']>
+    let wantFull: boolean
     let entry: PoolEntry
     try {
+      // Inside the try: a throw here must release the claim like any other failure.
+      settings = this.deps.getSettings()
+      wantFull = (req.storageMode ?? settings.storageMode ?? 'rolling') === 'full'
+      const prevId = this.byClient.get(clientId)
+      const prev = prevId ? this.live.get(prevId) : undefined
       // Same torrent: our claim keeps it open; another one: it closes if nobody else uses it.
       if (prev) await this.endSession(prev)
       entry = await this.pool.withLock(req.torrentId, () => this.acquire(req.torrentId, id, wantFull))
@@ -339,8 +288,9 @@ export class PlaybackManager {
   private async acquire(torrentId: string, sessionId: string, wantFull: boolean): Promise<PoolEntry> {
     const open = this.pool.get(torrentId)
     if (open) {
-      const othersReading = [...this.live.values()].some((s) => s.torrentId === torrentId && s.id !== sessionId)
-      if (wantFull && open.torrent.mode === 'rolling' && !othersReading) {
+      // Readers = every pool user that is a session (also a start still queued behind its
+      // client's previous end), not just live sessions; seeding / downloads never read.
+      if (wantFull && open.torrent.mode === 'rolling' && !this.pool.hasReaders(torrentId, sessionId)) {
         // "Download & seed" turned on for a torrent playing from the memory window: the store
         // can't be swapped under WebTorrent, so reopen it on disk. With other viewers reading it,
         // it stays rolling and switches (and seeds) once the last of them leaves (see release()).
@@ -348,9 +298,7 @@ export class PlaybackManager {
       }
       return open
     }
-    const url = this.deps.releases.downloadUrl(torrentId)
-    if (!url) throw new NotFoundError(`Unknown release ${torrentId}`)
-    const buf = await this.deps.ncore.downloadTorrent(url)
+    const buf = await this.fetchTorrent(torrentId)
     // Data already in the disk cache (an earlier full download, or a pre-rolling cache entry)
     // is reused from disk rather than fetched again into memory.
     const cached = this.deps.cache.all().find((e) => e.torrentId === torrentId)
@@ -444,6 +392,13 @@ export class PlaybackManager {
       }),
       release: releaseSummary(this.deps.releases.find(req.torrentId)?.release),
     }
+  }
+
+  /** The release's .torrent from nCore. */
+  private fetchTorrent(torrentId: string): Promise<Buffer> {
+    const url = this.deps.releases.downloadUrl(torrentId)
+    if (!url) return Promise.reject(new NotFoundError(`Unknown release ${torrentId}`))
+    return this.deps.ncore.downloadTorrent(url)
   }
 
   /** The torrent's probe, shared by concurrent starts; a failure is not cached. */
@@ -570,31 +525,47 @@ export class PlaybackManager {
     await this.deps.cache.evict(this.deps.getSettings().cacheLimitGb * GB, this.protectedIds())
   }
 
-  /**
-   * Drops a user of a torrent. The last one closes it (files stay on disk in full mode); a
-   * torrent still used (other viewers, seeding) stays open. Records the transfer either way.
-   */
   private release(torrentId: string, user: string): Promise<void> {
-    return this.pool.withLock(torrentId, async () => {
-      this.pool.removeUser(torrentId, user)
-      const entry = this.pool.get(torrentId)
-      if (!entry) return // a start that failed before its torrent opened
-      const t = entry.torrent
-      // The row may not exist yet (start() failed before its touch, e.g. probe): create it first
-      // so this session's transfer isn't dropped by addTransfer().
-      this.deps.cache.touch(torrentId, t.dir, 0)
-      if (this.pool.usersOf(torrentId).size > 0) {
+    return this.pool.withLock(torrentId, () => this.releaseLocked(torrentId, user))
+  }
+
+  /**
+   * Drops a user of a torrent, under its lock. The last one closes it (files stay on disk in full
+   * mode); a torrent still used (other viewers, seeding, a download) stays open — a rolling one
+   * left with only a download is reopened on disk to finish it. Records the transfer either way.
+   */
+  private async releaseLocked(torrentId: string, user: string): Promise<void> {
+    this.pool.removeUser(torrentId, user)
+    const entry = this.pool.get(torrentId)
+    if (!entry) return // a start that failed before its torrent opened
+    const t = entry.torrent
+    // The row may not exist yet (start() failed before its touch, e.g. probe): create it first
+    // so this session's transfer isn't dropped by addTransfer().
+    this.deps.cache.touch(torrentId, t.dir, 0)
+    if (this.pool.usersOf(torrentId).size > 0) {
+      if (t.mode === 'rolling' && !this.pool.hasReaders(torrentId)) {
+        // A download waited for the last viewer of the memory window (see DownloadQueue).
+        try {
+          await this.pool.reopen(torrentId, 'full')
+        } catch (err) {
+          // Closed but not reopened: let the download open it afresh (or record the error) once this lock is free.
+          this.deps.onError?.(`reopening ${torrentId} on disk failed`, err)
+          void this.downloads.reconcile(torrentId)
+          return
+        }
+        if (this.deps.cache.seedingIds().includes(torrentId)) this.pool.addUser(torrentId, SEED_USER)
+      } else {
         this.pool.flush(torrentId)
-        this.deps.cache.touch(torrentId, t.dir, await diskUsage(t.dir))
-        return
       }
-      await this.pool.close(torrentId)
-      this.deps.cache.touch(torrentId, t.dir, await diskUsage(t.dir))
-      // Seeding was switched on while this played from the memory window.
-      if (this.deps.cache.seedingIds().includes(torrentId)) {
-        void this.openSeed(torrentId, t.torrentFile).catch((err) => this.deps.onError?.('seeding start failed', err))
-      }
-    })
+      this.deps.cache.touch(torrentId, entry.torrent.dir, await diskUsage(entry.torrent.dir))
+      return
+    }
+    await this.pool.close(torrentId)
+    this.deps.cache.touch(torrentId, t.dir, await diskUsage(t.dir))
+    // Seeding was switched on while this played from the memory window.
+    if (this.deps.cache.seedingIds().includes(torrentId)) {
+      void this.openSeed(torrentId, t.torrentFile).catch((err) => this.deps.onError?.('seeding start failed', err))
+    }
   }
 
   /**
@@ -626,12 +597,7 @@ export class PlaybackManager {
       if (open.torrent.mode === 'full') this.pool.addUser(torrentId, SEED_USER)
       return
     }
-    let buf = torrentFile
-    if (!buf) {
-      const url = this.deps.releases.downloadUrl(torrentId)
-      if (!url) throw new NotFoundError(`Unknown release ${torrentId}`)
-      buf = await this.deps.ncore.downloadTorrent(url)
-    }
+    const buf = torrentFile ?? (await this.fetchTorrent(torrentId))
     this.pool.addUser(torrentId, SEED_USER)
     try {
       await this.pool.open(torrentId, buf, 'full')
@@ -639,6 +605,11 @@ export class PlaybackManager {
       this.pool.removeUser(torrentId, SEED_USER)
       throw err
     }
+  }
+
+  /** Reopens persisted active downloads and starts queued ones (server start, after restoreSeeding()). Never throws. */
+  restoreDownloads(): Promise<void> {
+    return this.downloads.restore()
   }
 
   /** Reopens every torrent persisted as seeding (server start). Failures are reported, not thrown. */
@@ -684,84 +655,18 @@ export class PlaybackManager {
     })
   }
 
-  private seedingEntries(): PoolEntry[] {
-    return this.pool.openEntries().filter((e) => this.pool.hasUser(e.torrentId, SEED_USER))
-  }
-
   seedingTorrents(): SeedingTorrent[] {
-    const rows = new Map(this.deps.cache.all().map((e) => [e.torrentId, e]))
-    const playing = this.activeTorrentIds()
-    return this.seedingEntries().map(({ torrentId, torrent: t }) => {
-      const s = t.stats()
-      const life = this.pool.lifetime(torrentId)
-      const row = rows.get(torrentId)
-      return {
-        torrentId,
-        tmdbId: row?.tmdbId ?? null,
-        name: row?.name ?? null,
-        sizeBytes: t.video.length,
-        progress: s.progress,
-        peers: s.peers,
-        downloadSpeed: s.downloadSpeed,
-        uploadSpeed: s.uploadSpeed,
-        lifetimeDownloaded: life.downloaded,
-        lifetimeUploaded: life.uploaded,
-        ratio: life.uploaded / Math.max(life.downloaded, 1),
-        active: playing.has(torrentId),
-      }
-    })
+    return seedingRows(this.pool, this.deps.cache, this.activeTorrentIds())
   }
 
   /** Every live session (Torrents page cards), oldest first. Must not refresh the idle timer. */
   sessions(): ActiveSession[] {
-    return [...this.live.values()].map((s) => {
-      const h = s.hls?.status()
-      return {
-        sessionId: s.id,
-        clientName: s.clientName,
-        tmdbId: s.tmdbId,
-        torrentId: s.torrentId,
-        mode: s.mode,
-        position: s.playhead ?? 0,
-        duration: s.info?.duration ?? 0,
-        encoding: h?.encoding ?? false,
-        paused: h?.paused ?? false,
-        segmentsDone: h?.segmentsDone ?? 0,
-        window: s.entry.torrent.windowInfo(s.id),
-      }
-    })
+    return sessionRows(this.live.values())
   }
 
   /** Live stats of every torrent some session plays, with its viewer count. Must not refresh the idle timer. */
   liveTorrents(): LiveTorrent[] {
-    const viewers = new Map<string, Session[]>()
-    for (const s of this.live.values()) viewers.set(s.torrentId, [...(viewers.get(s.torrentId) ?? []), s])
-    return [...viewers].map(([torrentId, sessions]) => {
-      const first = sessions[0]
-      const t = first.entry.torrent.stats()
-      // See TorrentPool.flush(): lifetime accounting uses wire-level `received`, not disk-verified `downloaded`.
-      const { downloaded: lifetimeDownloaded, uploaded: lifetimeUploaded } = this.pool.lifetime(torrentId)
-      return {
-        torrentId,
-        tmdbId: first.tmdbId,
-        name: this.deps.releases.find(torrentId)?.release.name ?? null,
-        sizeBytes: first.entry.torrent.video.length,
-        peers: t.peers,
-        downloadSpeed: t.downloadSpeed,
-        uploadSpeed: t.uploadSpeed,
-        progress: t.progress,
-        downloaded: t.downloaded,
-        uploaded: t.uploaded,
-        pieceMap: t.pieceMap,
-        lifetimeDownloaded,
-        lifetimeUploaded,
-        ratio: lifetimeUploaded / Math.max(lifetimeDownloaded, 1),
-        durationSec: sessions.find((s) => s.info)?.info?.duration ?? 0,
-        storage: t.storage,
-        seeding: this.pool.hasUser(torrentId, SEED_USER),
-        viewers: sessions.length,
-      }
-    })
+    return liveTorrentRows(this.live.values(), this.pool, this.deps.releases)
   }
 
   /**
@@ -773,34 +678,45 @@ export class PlaybackManager {
   }
 
   /**
-   * Deletes a cached torrent nobody plays. A torrent in use (a session, or a start in flight) can't
-   * be removed (VIP, no hit-and-run); a seeding one stops seeding first. Under the torrent's lock.
+   * Deletes a cached torrent nobody watches. A torrent a session reads (or a start in flight) can't
+   * be removed (VIP, no hit-and-run); a seeding one stops seeding and a download is forgotten
+   * first. Under the torrent's lock.
    */
-  removeCached(torrentId: string): Promise<'removed' | 'active' | 'not_found'> {
-    return this.pool.withLock(torrentId, async () => {
-      if ([...this.pool.usersOf(torrentId)].some((u) => u !== SEED_USER)) return 'active'
-      if (this.pool.get(torrentId)) {
-        this.pool.removeUser(torrentId, SEED_USER)
-        await this.pool.close(torrentId)
-      }
-      return (await this.deps.cache.remove(torrentId)) ? 'removed' : 'not_found'
+  async removeCached(torrentId: string): Promise<'removed' | 'active' | 'not_found'> {
+    const result = await this.pool.withLock(torrentId, async () => {
+      if (this.pool.hasReaders(torrentId)) return 'active'
+      const hadDownload = this.downloads.forget(torrentId)
+      this.pool.removeUser(torrentId, SEED_USER)
+      this.pool.removeUser(torrentId, downloadUser(torrentId))
+      if (this.pool.get(torrentId)) await this.pool.close(torrentId)
+      return (await this.deps.cache.remove(torrentId)) || hadDownload ? 'removed' : 'not_found'
     })
+    if (result === 'removed') this.downloads.pump()
+    return result
   }
 
-  /** Ends every session idle for longer than `idleMs`, each on its own client's queue. */
+  /**
+   * Persists the transfer totals of torrents kept open by seeding / downloads, then ends every
+   * session idle for longer than `idleMs` on its own client's queue. Those ends are not awaited:
+   * one client's stuck queue must not hold up the sweep (failures go to onError).
+   */
   async sweepIdle(): Promise<void> {
+    for (const e of this.pool.openEntries()) {
+      if ([...this.pool.usersOf(e.torrentId)].some(isBackgroundUser)) this.pool.flush(e.torrentId)
+    }
     const idleMs = this.deps.idleMs ?? 120_000
     const stale = (s: Session) => this.live.get(s.id) === s && this.now() - s.lastSeen > idleMs
-    await Promise.all(
-      [...this.live.values()].filter(stale).map((s) =>
-        this.clients.run(s.clientId, async () => {
+    for (const s of [...this.live.values()].filter(stale)) {
+      if (this.ending.has(s.id)) continue
+      this.ending.add(s.id)
+      this.clients
+        .run(s.clientId, async () => {
           // Re-checked on the queue: a start of the same client may have replaced it, or it was used since.
           if (stale(s)) await this.endSession(s)
-        }),
-      ),
-    )
-    // Seeding torrents stay open indefinitely: persist their transfer totals periodically.
-    for (const e of this.seedingEntries()) this.pool.flush(e.torrentId)
+        })
+        .catch((err: unknown) => this.deps.onError?.('idle session end failed', err))
+        .finally(() => this.ending.delete(s.id))
+    }
   }
 
   /** Torrents some session is playing. */
@@ -808,9 +724,12 @@ export class PlaybackManager {
     return new Set([...this.live.values()].map((s) => s.torrentId))
   }
 
-  /** Torrents whose files must not be deleted: every one with a pool user (sessions, starts in flight, seeding). */
+  /**
+   * Torrents whose files must not be deleted: every one with a pool user (sessions, starts in
+   * flight, seeding, active downloads) and every download (queued / paused / complete too).
+   */
   private protectedIds(): Set<string> {
-    return this.pool.inUse()
+    return new Set([...this.pool.inUse(), ...this.downloads.ids()])
   }
 
   clearCache(): Promise<string[]> {

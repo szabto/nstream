@@ -19,6 +19,8 @@ export interface Settings {
   uploadLimitKbps: number
   /** Concurrent transcoding sessions (direct play / remux don't count); one more fails with `transcode_limit`. */
   maxTranscodes: number
+  /** Background downloads running at once; the rest wait in the queue (FIFO). */
+  maxActiveDownloads: number
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -34,6 +36,7 @@ export const DEFAULT_SETTINGS: Settings = {
   storageMode: 'rolling',
   uploadLimitKbps: 0,
   maxTranscodes: 3,
+  maxActiveDownloads: 3,
 }
 
 /** kbit/s → bytes/s for the torrent client's throttle (0 stays 0 = unlimited). */

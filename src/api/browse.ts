@@ -4,11 +4,15 @@ import { getAvailability } from '../library/availability.ts'
 import type { ProgressStore } from '../library/progress.ts'
 import type { SearchHistory } from '../library/searchHistory.ts'
 import type { Lang } from '../ncore/types.ts'
+import { downloadBadges } from '../playback/downloads.ts'
+import type { DownloadBadge } from '../playback/downloads.ts'
 import type { MovieSummary, TmdbClient } from '../tmdb/client.ts'
 
 export interface CardMovie extends MovieSummary {
   progress: { position: number; duration: number; watched: boolean } | null
   availability: { available: boolean; checkedAt: number } | null
+  /** The movie's background download ("⬇ 45%" / "Downloaded"); null when none. */
+  download: DownloadBadge | null
 }
 
 export interface Row {
@@ -36,6 +40,7 @@ export function annotate(db: Db, progress: ProgressStore, items: MovieSummary[])
   const ids = items.map((i) => i.id)
   const prog = progress.many(ids)
   const avail = getAvailability(db, ids)
+  const downloads = downloadBadges(db, ids)
   return items.map((item) => {
     const p = prog.get(item.id)
     const a = avail.get(item.id)
@@ -43,6 +48,7 @@ export function annotate(db: Db, progress: ProgressStore, items: MovieSummary[])
       ...item,
       progress: p ? { position: p.position, duration: p.duration, watched: p.watched } : null,
       availability: a ? { available: a.available, checkedAt: a.checkedAt } : null,
+      download: downloads.get(item.id) ?? null,
     }
   })
 }

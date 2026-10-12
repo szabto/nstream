@@ -20,6 +20,9 @@ Known, accepted issues from the reviews (none blocks normal use). Grouped by are
 - A start stuck on nCore/peers holds up only its own client's DELETE/idle sweep and the operations on that torrent (other viewers of it leaving, seeding pause, delete), since the `.torrent` download and `engine.open` run under the per-torrent lock; add timeouts to `downloadTorrent`/`engine.open`.
 - Shrinking the per-torrent memory share (another movie starts streaming through memory) applies to later pieces only: chunks already in RAM stay until evicted, so the total can briefly exceed the limit.
 - Status page: rolling-session rows (0 bytes) are hidden, so their ratio isn't shown; memory accounting excludes in-flight buffers.
+- Background downloads: restore re-downloads the `.torrent` from nCore like seeding restore (a release gone from nCore turns the download into `error`); completion is noticed by a 5 s poll; lowering `maxActiveDownloads` doesn't pause downloads already running; `cache_full` compares the release size with the limit minus downloads (full size) and seeding/playing torrents' last recorded bytes.
+- Movie page shows only the most recently added download of a movie (another release's download of the same movie is managed on the Torrents page).
+- Idle-sweep ends are no longer awaited by `sweepIdle()` (a stuck client can't stall it); a failing end is only logged.
 
 ## TV app
 - From Setup → Server address, switching to an already-configured server lands on the Setup form (Back/relaunch fixes it); navigate to Home when status says configured.

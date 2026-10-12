@@ -13,8 +13,10 @@ import { registerMovieRoutes } from './api/movies.ts'
 import type { MoviesDeps } from './api/movies.ts'
 import { registerSessionRoutes } from './api/sessions.ts'
 import { registerTorrentRoutes } from './api/torrents.ts'
+import { registerDownloadRoutes } from './api/downloads.ts'
+import type { DownloadsDeps } from './api/downloads.ts'
 import type { TorrentsDeps } from './api/torrents.ts'
-import { NcoreAuthError, NotConfiguredError, NotFoundError, TmdbAuthError, TranscodeError, TranscodeLimitError } from './errors.ts'
+import { CacheFullError, NcoreAuthError, NotConfiguredError, NotFoundError, TmdbAuthError, TranscodeError, TranscodeLimitError } from './errors.ts'
 import { redact } from './log.ts'
 import type { PlaybackManager } from './playback/manager.ts'
 
@@ -25,6 +27,7 @@ export interface AppDeps {
   movies: MoviesDeps
   playback: { manager: PlaybackManager }
   torrents: TorrentsDeps
+  downloads: DownloadsDeps
 }
 
 // A Tizen TV loads these assets from file://, but the browser build is still served by this
@@ -51,6 +54,7 @@ export function registerErrorHandler(app: FastifyInstance): void {
     if (err instanceof TmdbAuthError) return reply.code(401).send({ error: 'tmdb_auth', message: err.message })
     if (err instanceof NotConfiguredError) return reply.code(409).send({ error: 'not_configured', message: err.message })
     if (err instanceof TranscodeLimitError) return reply.code(429).send({ error: 'transcode_limit', message: err.message })
+    if (err instanceof CacheFullError) return reply.code(507).send({ error: 'cache_full', message: err.message })
     if (err instanceof TranscodeError) return reply.code(500).send({ error: 'transcode', message: err.message })
     if (err instanceof NotFoundError) return reply.code(404).send({ error: 'not_found', message: err.message })
     const status = (err as unknown as { statusCode?: number }).statusCode ?? 500
@@ -153,6 +157,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   registerMovieRoutes(app, deps.movies)
   registerSessionRoutes(app, deps.playback)
   registerTorrentRoutes(app, deps.torrents)
+  registerDownloadRoutes(app, deps.downloads)
   if (fs.existsSync(deps.config.webDist)) registerStatic(app, deps.config.webDist)
   return app
 }

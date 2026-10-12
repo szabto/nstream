@@ -6,6 +6,7 @@ import { ReleaseService } from '../../src/library/releases.ts'
 import { ProgressStore } from '../../src/library/progress.ts'
 import { registerMovieRoutes } from '../../src/api/movies.ts'
 import { NcoreAuthError } from '../../src/errors.ts'
+import { DownloadStore } from '../../src/playback/downloads.ts'
 import type { NcoreResult } from '../../src/ncore/types.ts'
 
 const fixture = JSON.parse(fs.readFileSync(new URL('../fixtures/ncore-search-matrix.json', import.meta.url), 'utf8')).results as NcoreResult[]
@@ -18,7 +19,7 @@ function setup(search: () => Promise<NcoreResult[]>) {
   const app = Fastify()
   app.setErrorHandler((err, _req, reply) => reply.code(err instanceof NcoreAuthError ? 401 : 500).send({ error: (err as unknown as Error).name }))
   registerMovieRoutes(app, { tmdb: { details: vi.fn(async () => details) }, releases, progress, db, getPrefs: () => ({ lang: 'hu', maxResolution: '1080p', showAll: false }) })
-  return { app, progress }
+  return { app, progress, db }
 }
 
 describe('movies API', () => {
@@ -29,6 +30,13 @@ describe('movies API', () => {
     expect(body.releases).toEqual({ groups: [], defaultTorrentId: null, fetchedAt: null })
     expect(body.progress).toBeNull()
     expect(body.availability).toBeNull()
+    expect(body.download).toBeNull()
+  })
+
+  it('GET /api/movies/:id includes the movie\'s background download', async () => {
+    const { app, db } = setup(async () => fixture)
+    new DownloadStore(db, () => 1).insert({ torrentId: '42', tmdbId: 603, name: 'R', sizeBytes: 10, state: 'paused' })
+    expect((await app.inject('/api/movies/603')).json().download).toEqual({ torrentId: '42', state: 'paused', progress: 0 })
   })
 
   it('GET /releases refreshes, groups and picks a default; never leaks passkeys', async () => {

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ApiError, api } from '../api.ts'
-import type { TorrentsPayload, WindowInfo } from '../api.ts'
+import type { DownloadRowPayload, TorrentsPayload, WindowInfo } from '../api.ts'
+import { downloadStateText, formatEta } from '../downloadLabel.ts'
 import { formatBytes, formatClock, formatRelative, formatSpeed } from '../format.ts'
 import { useAutoFocus } from '../nav/useAutoFocus.ts'
 
@@ -21,14 +22,83 @@ function WindowBar({ window: w }: { window: WindowInfo | null }) {
   )
 }
 
-export function Torrents() {
-  const [data, setData] = useState<TorrentsPayload | null>(null)
+/** Background downloads (queued / downloading / paused / complete): progress, speed, peers, ETA, actions. */
+function Downloads({ rows, onChanged }: { rows: DownloadRowPayload[]; onChanged: () => void }) {
   const [confirmId, setConfirmId] = useState<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
+  const run = async (fn: () => Promise<unknown>, failed: string) => {
+    setConfirmId(null)
+    try {
+      await fn()
+      setNote(null)
+    } catch (err) {
+      setNote(err instanceof ApiError && err.code === 'active' ? 'Someone is watching it: its files can’t be deleted now.' : failed)
+    }
+    onChanged()
+  }
+  const deleteFiles = (id: string) => {
+    if (confirmId !== id) return setConfirmId(id)
+    void run(() => api.removeDownload(id, true), 'Could not delete that download.')
+  }
+  return (
+    <section className="torrents__section">
+      <h2>Downloads</h2>
+      {rows.length === 0 && <p className="muted">No downloads. Use “⬇ Download for later” on a movie.</p>}
+      {rows.map((d) => (
+        <div className="torrent-card download-card" key={d.torrentId}>
+          <div className="torrent-card__head">
+            <h3>{d.title ?? d.name ?? `Torrent ${d.torrentId}`}</h3>
+            <span className="muted">{downloadStateText(d)}</span>
+          </div>
+          {d.name && d.name !== d.title && <p className="muted torrent-card__release">{d.name}</p>}
+          <div className="bar"><span style={{ width: `${Math.min(100, d.progress * 100)}%` }} /></div>
+          <div className="torrent-card__stats">
+            <span className="muted">{formatBytes(d.sizeBytes)} · {(d.progress * 100).toFixed(1)}%</span>
+            {d.state === 'active' && (
+              <>
+                <span>↓ {formatSpeed(d.downloadSpeed)}</span>
+                <span>{d.peers} peers</span>
+                <span>ETA {formatEta(d.etaSec)}</span>
+              </>
+            )}
+            {d.state === 'complete' && <span>↑ {formatSpeed(d.uploadSpeed)} · {d.peers} peers</span>}
+            {d.error && <span className="warn">{d.error}</span>}
+          </div>
+          <div className="torrents__actions">
+            {(d.state === 'active' || d.state === 'queued') && (
+              <button className="btn" onClick={() => void run(() => api.pauseDownload(d.torrentId), 'Could not pause.')}>Pause</button>
+            )}
+            {(d.state === 'paused' || d.state === 'error') && (
+              <button className="btn" onClick={() => void run(() => api.resumeDownload(d.torrentId), 'Could not resume.')}>Resume</button>
+            )}
+            <button className="btn" title={d.state === 'complete' ? 'Forget the download; the files stay and keep seeding' : 'Stop downloading; the files downloaded so far stay in the cache'}
+              onClick={() => void run(() => api.removeDownload(d.torrentId, false), 'Could not remove that download.')}>
+              Remove
+            </button>
+            <button className="btn" onClick={() => deleteFiles(d.torrentId)} onBlur={() => setConfirmId(null)}>
+              {confirmId === d.torrentId ? 'Confirm?' : 'Delete files'}
+            </button>
+          </div>
+        </div>
+      ))}
+      {note && <p className="muted">{note}</p>}
+    </section>
+  )
+}
+
+export function Torrents() {
+  const [data, setData] = useState<TorrentsPayload | null>(null)
+  const [downloads, setDownloads] = useState<DownloadRowPayload[]>([])
+  const [confirmId, setConfirmId] = useState<string | null>(null)
+  const [note, setNote] = useState<string | null>(null)
+  const pollDownloads = () => api.downloads().then(setDownloads).catch(() => {})
 
   useEffect(() => {
     let timer: ReturnType<typeof setInterval> | null = null
-    const poll = () => api.torrents().then(setData).catch(() => {})
+    const poll = () => {
+      api.torrents().then(setData).catch(() => {})
+      void pollDownloads()
+    }
     const start = () => {
       poll()
       timer = setInterval(poll, POLL_MS)
@@ -85,6 +155,11 @@ export function Torrents() {
   return (
     <main className="page torrents">
       <h1>Torrents</h1>
+
+      <Downloads rows={downloads} onChanged={() => {
+        void pollDownloads()
+        api.torrents().then(setData).catch(() => {})
+      }} />
 
       <section className="torrents__section">
         <h2>Now playing</h2>

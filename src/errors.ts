@@ -40,3 +40,11 @@ export class TranscodeLimitError extends Error {
     this.name = 'TranscodeLimitError'
   }
 }
+
+/** A background download would not fit in the cache (HTTP 507 `cache_full`). */
+export class CacheFullError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'CacheFullError'
+  }
+}
