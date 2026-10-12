@@ -90,3 +90,93 @@ describe('buildFfmpegArgs', () => {
     expect(buildFfmpegArgs(job({ audioIndex: null })).join(' ')).not.toContain('0:a:')
   })
 })
+
+describe('buildFfmpegArgs per encoder', () => {
+  const NVENC = { encoder: 'nvenc' as const, cudaTonemap: true, zscale: true }
+  const NVENC_NO_CUDA_TM = { encoder: 'nvenc' as const, cudaTonemap: false, zscale: true }
+  const NVENC_BARE = { encoder: 'nvenc' as const, cudaTonemap: false, zscale: false }
+  const CPU = { encoder: 'cpu' as const, cudaTonemap: false, zscale: true }
+  const CPU_BARE = { encoder: 'cpu' as const, cudaTonemap: false, zscale: false }
+  const VT = { encoder: 'videotoolbox' as const, cudaTonemap: false, zscale: false }
+  const CPU_TONEMAP = 'zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv'
+  const h264 = info('h264', 1920, 1080)
+  const hdr = info('hevc', 3840, 2160, true)
+
+  it('an explicit VideoToolbox profile is byte-identical to the default', () => {
+    for (const j of [job(), job({ startSegment: 7 }), job({ info: hdr, maxHeight: 1080 }), job({ burnSubtitleIndex: 1 }), job({ info: info('mpeg4', 720, 400) })]) {
+      expect(buildFfmpegArgs({ ...j, encoder: VT })).toEqual(buildFfmpegArgs(j))
+    }
+  })
+
+  it.each([
+    ['nvenc SDR h264', NVENC, h264, 1080, ['-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda'], 'scale_cuda=w=1920:h=1080:format=nv12'],
+    ['nvenc HDR, CUDA tone-map', NVENC, hdr, 1080, ['-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda'],
+      'scale_cuda=w=1920:h=1080,tonemap_cuda=format=nv12:p=bt709:t=bt709:m=bt709:tonemap=bt2390:peak=100:desat=0'],
+    ['nvenc HDR, CPU tone-map fallback', NVENC_NO_CUDA_TM, hdr, 1080, ['-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda'],
+      `scale_cuda=w=1920:h=1080,hwdownload,format=p010le,${CPU_TONEMAP},format=nv12`],
+    ['nvenc HDR, no tone-map filter at all', NVENC_BARE, hdr, 1080, ['-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda'], 'scale_cuda=w=1920:h=1080:format=nv12'],
+    ['nvenc, NVDEC cannot decode AV1 on Pascal', NVENC, info('av1', 1920, 1080), 1080, [], 'scale=1920:1080,format=nv12'],
+    ['nvenc, software-decoded HDR', NVENC, { ...hdr, video: { ...hdr.video, codec: 'av1' } }, 1080, [], `scale=1920:1080,${CPU_TONEMAP},format=nv12`],
+    ['cpu SDR', CPU, h264, 1080, [], 'scale=1920:1080,format=yuv420p'],
+    ['cpu HDR', CPU, hdr, 1080, [], `scale=1920:1080,${CPU_TONEMAP},format=yuv420p`],
+    ['cpu HDR without zscale', CPU_BARE, hdr, 1080, [], 'scale=1920:1080,format=yuv420p'],
+  ])('%s', (_name, encoder, src, maxHeight, hwaccel, vf) => {
+    const a = buildFfmpegArgs(job({ info: src, maxHeight, encoder }))
+    if (hwaccel.length) {
+      expect(a.slice(a.indexOf('-hwaccel'), a.indexOf('-hwaccel') + 4)).toEqual(hwaccel)
+      expect(a.indexOf('-hwaccel')).toBeLessThan(a.indexOf('-i'))
+    } else {
+      expect(a).not.toContain('-hwaccel')
+    }
+    expect(after(a, '-vf')).toBe(vf)
+    expect(a).not.toContain('-color_primaries')
+    expect(a).not.toContain('-color_trc')
+    expect(a).not.toContain('-colorspace')
+  })
+
+  it('NVDEC only takes 8-bit 4:2:0 H.264 (no Hi10P / 4:2:2) and 4:2:0 HEVC', () => {
+    const hi10 = { ...h264, video: { ...h264.video, bitDepth: 10, pixFmt: 'yuv420p10le' } }
+    const h422 = { ...h264, video: { ...h264.video, pixFmt: 'yuv422p' } }
+    const hevc444 = { ...h264, video: { ...h264.video, codec: 'hevc', pixFmt: 'yuv444p' } }
+    for (const src of [hi10, h422, hevc444]) expect(buildFfmpegArgs(job({ info: src, encoder: NVENC }))).not.toContain('-hwaccel')
+    const hevc10 = { ...h264, video: { ...h264.video, codec: 'hevc', bitDepth: 10, pixFmt: 'yuv420p10le' } }
+    expect(buildFfmpegArgs(job({ info: hevc10, encoder: NVENC }))).toContain('-hwaccel')
+  })
+
+  it('nvenc encoder flags, forced IDR keyframes, same seek/HLS semantics', () => {
+    const a = buildFfmpegArgs(job({ startSegment: 7, encoder: NVENC }))
+    expect(a.join(' ')).toContain('-c:v h264_nvenc -preset p4 -tune ll -rc vbr -forced-idr 1 -profile:v high -b:v 8000k -maxrate 12000k -bufsize 16000k')
+    expect(after(a, '-forced-idr')).toBe('1')
+    expect(after(a, '-force_key_frames')).toBe('expr:gte(t,(n_forced+7)*6)')
+    expect(after(a, '-ss')).toBe('42')
+    expect(a.indexOf('-ss')).toBeLessThan(a.indexOf('-i'))
+    expect(a).toEqual(expect.arrayContaining(['-copyts', '-start_at_zero', '-muxdelay', '0', '-muxpreload', '0']))
+    expect(after(a, '-start_number')).toBe('7')
+  })
+
+  it('cpu encoder flags', () => {
+    const a = buildFfmpegArgs(job({ startSegment: 3, encoder: CPU }))
+    expect(a.join(' ')).toContain('-c:v libx264 -preset veryfast -profile:v high -b:v 8000k -maxrate 12000k -bufsize 16000k')
+    expect(after(a, '-force_key_frames')).toBe('expr:gte(t,(n_forced+3)*6)')
+    expect(after(a, '-ss')).toBe('18')
+    expect(a).toEqual(expect.arrayContaining(['-copyts', '-start_at_zero', '-muxdelay', '0', '-muxpreload', '0']))
+  })
+
+  it('nvenc burns image subtitles after downloading the frames from the GPU', () => {
+    const a = buildFfmpegArgs(job({ burnSubtitleIndex: 1, encoder: NVENC }))
+    expect(after(a, '-filter_complex')).toBe(
+      '[0:v:0]scale_cuda=w=1920:h=1080:format=nv12,hwdownload,format=nv12[base];[0:s:1]scale=1920:1080[sub];[base][sub]overlay=eof_action=pass[v]',
+    )
+    const b = buildFfmpegArgs(job({ burnSubtitleIndex: 1, encoder: NVENC_NO_CUDA_TM, info: hdr, maxHeight: 1080 }))
+    expect(after(b, '-filter_complex')).toBe(
+      `[0:v:0]scale_cuda=w=1920:h=1080,hwdownload,format=p010le,${CPU_TONEMAP},format=nv12[base];[0:s:1]scale=1920:1080[sub];[base][sub]overlay=eof_action=pass[v]`,
+    )
+  })
+
+  it('cpu burns image subtitles with a plain overlay', () => {
+    const a = buildFfmpegArgs(job({ burnSubtitleIndex: 2, encoder: CPU }))
+    expect(after(a, '-filter_complex')).toBe(
+      '[0:v:0]scale=1920:1080,format=yuv420p[base];[0:s:2]scale=1920:1080[sub];[base][sub]overlay=eof_action=pass[v]',
+    )
+  })
+})

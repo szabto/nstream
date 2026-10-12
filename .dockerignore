@@ -1,0 +1,20 @@
+# Only package.json/lock, src/ and web/ are needed to build and run the image.
+**/node_modules
+**/.DS_Store
+.git
+.gitignore
+.superpowers
+data
+dist
+dist-tizen
+web/dist
+*.wgt
+.env
+docs
+tests
+tizen
+assets
+scripts
+Dockerfile
+docker-compose.yml
+.dockerignore

@@ -1,0 +1,29 @@
+# nStream on the NAS — see docs/DOCKER.md. Start with: docker compose up -d
+services:
+  nstream:
+    build: .
+    image: nstream:latest
+    container_name: nstream
+    restart: unless-stopped
+    # Host networking: the Host-header allowlist sees the NAS's own addresses (os.networkInterfaces),
+    # and BitTorrent peers can reach the client without port mapping. With bridge networking you
+    # must list every name/IP the TV and browsers use in ALLOWED_HOSTS (and publish 8080).
+    network_mode: host
+    volumes:
+      - ./data:/data
+    environment:
+      # 32-byte key for the encrypted nCore password file (data/secrets.enc). Put it in .env next to
+      # this file (SECRET_KEY=...) — generate with: openssl rand -hex 32. Losing it = re-enter the password.
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env (openssl rand -hex 32)}
+      # Extra Host names to accept, comma separated (e.g. a DNS name for the NAS).
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
+      ENCODER: nvenc
+      PORT: "8080"
+      TZ: ${TZ:-Europe/Budapest}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu, video, compute, utility]

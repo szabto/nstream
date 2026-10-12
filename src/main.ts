@@ -3,7 +3,8 @@ import { loadConfig } from './config.ts'
 import { openDb } from './db/index.ts'
 import { buildApp } from './app.ts'
 import { SettingsStore, loadNcoreCookies, saveNcoreCookies, uploadLimitBytesPerSec } from './settings/settings.ts'
-import { macKeychain } from './settings/keychain.ts'
+import { selectSecretStore } from './settings/fileSecrets.ts'
+import { probeEncoder, setActiveEncoder } from './transcode/encoders.ts'
 import { NcoreClient } from './ncore/client.ts'
 import { TmdbClient } from './tmdb/client.ts'
 import { ProgressStore } from './library/progress.ts'
@@ -21,7 +22,21 @@ for (const dir of [config.dataDir, config.torrentDir, config.hlsDir]) fs.mkdirSy
 const db = openDb(config.dbPath)
 
 const settings = new SettingsStore(db)
-const secrets = macKeychain()
+const fatal = (err: unknown): never => {
+  console.error(`nStream cannot start: ${err instanceof Error ? err.message : String(err)}`)
+  process.exit(1)
+}
+// Keychain on macOS; AES-GCM file in the data dir elsewhere (Docker) — refuses to start without a key.
+const secretStore = (() => {
+  try {
+    return selectSecretStore({ platform: process.platform, env: process.env, dataDir: config.dataDir })
+  } catch (err) {
+    return fatal(err)
+  }
+})()
+const secrets = secretStore.store
+const encoderProbe = await probeEncoder({ env: process.env, platform: process.platform }).catch(fatal)
+setActiveEncoder(encoderProbe.profile)
 const ncore = new NcoreClient({
   loadCookies: () => loadNcoreCookies(db),
   saveCookies: (c) => saveNcoreCookies(db, c),
@@ -67,6 +82,8 @@ setInterval(() => {
   manager.sweepIdle().catch((err: unknown) => app.log.error({ err: String(err) }, 'idle sweep failed'))
 }, 30_000).unref()
 
+app.log.info({ encoder: encoderProbe.profile, secretStore: secretStore.kind }, 'transcode encoder / secret store')
+if (encoderProbe.warning) app.log.warn(encoderProbe.warning)
 await app.listen({ port: config.port, host: config.host })
 // Full-mode torrents keep seeding across restarts (needs nCore for the .torrent; runs in the background).
 void manager.restoreSeeding()

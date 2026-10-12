@@ -4,6 +4,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { TranscodeError } from '../errors.ts'
 import { mergeCues, parseVtt, serializeVtt } from '../shared/vtt.ts'
+import { activeEncoder } from './encoders.ts'
+import type { EncoderProfile } from './encoders.ts'
 import { buildFfmpegArgs, SEGMENT_SECONDS } from './ffmpegArgs.ts'
 import type { AudioMode } from './modes.ts'
 import { buildPlanPlaylist, buildVodPlaylist, segmentCount } from './playlist.ts'
@@ -25,6 +27,8 @@ export interface HlsSessionOptions {
   /** 'transcode' (default): fixed 6 s segments re-encoded. 'remux': video copied, cut at `remux.plan` keyframes. */
   kind?: 'transcode' | 'remux'
   remux?: { plan: RemuxPlan; audio: AudioMode }
+  /** Transcode backend; defaults to the one main.ts detected at startup (`activeEncoder()`). */
+  encoder?: EncoderProfile
   spawn?: SpawnFn
   pollMs?: number
   segmentTimeoutMs?: number
@@ -236,6 +240,7 @@ export class HlsSession {
           textSubtitleIndexes,
           outDir: dir,
           maxHeight: this.opts.maxHeight,
+          encoder: this.opts.encoder ?? activeEncoder(),
         })
     const proc = this.spawnFn('ffmpeg', args)
     let resolveExit: () => void = () => {}
