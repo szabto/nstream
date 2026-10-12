@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router'
 import { api } from './api.ts'
 import { getApiBase, isTizen } from './apiBase.ts'
+import { bootRoute, statusFailure } from './boot.ts'
+import type { StatusResult } from './boot.ts'
 import { Nav } from './components/Nav.tsx'
 import { rememberFocus } from './nav/focusMemory.ts'
 import { keyAction } from './nav/tvKeys.ts'
@@ -25,6 +27,10 @@ export function App() {
   const location = useLocation()
   const [serverReady, setServerReady] = useState(() => !isTizen() || !!getApiBase())
   const [configured, setConfigured] = useState<boolean | null>(null)
+  // Set when the saved TV server address didn't answer: ServerSetup shows it as the reason.
+  const [unreachable, setUnreachable] = useState<string | null>(null)
+  // Bumped to re-run the boot status check (e.g. after the server address changed).
+  const [statusCheck, setStatusCheck] = useState(0)
 
   useSpatialNav()
 
@@ -42,8 +48,29 @@ export function App() {
 
   useEffect(() => {
     if (!serverReady) return
-    api.status().then((s) => setConfigured(s.configured)).catch(() => setConfigured(false))
-  }, [serverReady])
+    let cancelled = false
+    const apply = (statusResult: StatusResult) => {
+      if (cancelled) return
+      const route = bootRoute({ isTizen: isTizen(), statusResult })
+      if (route === 'server-setup') {
+        setUnreachable(`Can't reach ${getApiBase() || 'the server'}.`)
+        setServerReady(false)
+        return
+      }
+      setConfigured(route === 'app')
+    }
+    api.status().then((s) => apply({ ok: true, configured: s.configured }), (err) => apply(statusFailure(err)))
+    return () => {
+      cancelled = true
+    }
+  }, [serverReady, statusCheck])
+
+  const serverChanged = () => {
+    setUnreachable(null)
+    setConfigured(null)
+    setServerReady(true)
+    setStatusCheck((n) => n + 1)
+  }
 
   useEffect(() => {
     const onAuth = () => {
@@ -75,17 +102,22 @@ export function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [location])
 
-  if (!serverReady) return <ServerSetup onDone={() => setServerReady(true)} />
+  if (!serverReady) return <ServerSetup note={unreachable} onDone={serverChanged} />
   if (configured === null) return <div className="splash" />
-  if (!configured && location.pathname !== '/setup') return <Navigate to="/setup" replace />
+  // /server-setup stays reachable unconfigured (Setup links to it on the TV).
+  if (!configured && location.pathname !== '/setup' && location.pathname !== '/server-setup') return <Navigate to="/setup" replace />
 
   const inPlayer = location.pathname.startsWith('/watch/')
+  const bare = location.pathname === '/setup' || (!configured && location.pathname === '/server-setup')
   return (
     <>
-      {!inPlayer && location.pathname !== '/setup' && <Nav />}
+      {!inPlayer && !bare && <Nav />}
       <Routes>
         <Route path="/setup" element={<Setup onDone={() => { setConfigured(true); navigate('/') }} />} />
-        <Route path="/server-setup" element={<ServerSetup onDone={() => navigate('/settings')} />} />
+        <Route
+          path="/server-setup"
+          element={<ServerSetup onDone={() => { const wasConfigured = configured; serverChanged(); navigate(wasConfigured ? '/settings' : '/setup') }} />}
+        />
         <Route path="/settings" element={<Settings />} />
         <Route path="/torrents" element={<Torrents />} />
         <Route path="/" element={<Home />} />

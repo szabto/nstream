@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
-import { setApiBase } from '../apiBase.ts'
+import { getApiBase, setApiBase } from '../apiBase.ts'
 import { useAutoFocus } from '../nav/useAutoFocus.ts'
 
 function normalize(url: string): string {
@@ -9,8 +9,8 @@ function normalize(url: string): string {
   return v
 }
 
-export function ServerSetup({ onDone }: { onDone: () => void }) {
-  const [value, setValue] = useState('http://10.1.1.209:8090')
+export function ServerSetup({ onDone, note }: { onDone: () => void; note?: string | null }) {
+  const [value, setValue] = useState(() => getApiBase())
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -27,7 +27,7 @@ export function ServerSetup({ onDone }: { onDone: () => void }) {
       setApiBase(base)
       onDone()
     } catch {
-      setError("Couldn't reach that address. Check the IP/port and that the server is running on your Mac.")
+      setError("Couldn't reach that address. Check the IP/port and that the nStream server is running.")
     } finally {
       setBusy(false)
     }
@@ -37,10 +37,11 @@ export function ServerSetup({ onDone }: { onDone: () => void }) {
     <main className="setup">
       <form className="setup__card" onSubmit={submit}>
         <h1 className="nav__logo">nStream</h1>
-        <p className="muted">Enter your Mac's address on the local network (shown in the server's Settings → Network, or check your router).</p>
+        <p className="muted">Enter the address of the computer or NAS running the nStream server on your local network (port 8080 unless you changed it; check your router for its IP).</p>
+        {note && !error && <p className="error">{note}</p>}
         <label>
           Server address
-          <input required data-autofocus value={value} onChange={(e) => setValue(e.target.value)} placeholder="http://10.1.1.209:8090" />
+          <input required data-autofocus value={value} onChange={(e) => setValue(e.target.value)} placeholder="http://<server-ip>:8080" />
         </label>
         {error && <p className="error">{error}</p>}
         <button className="btn btn--primary" disabled={busy}>{busy ? 'Connecting…' : 'Connect'}</button>
