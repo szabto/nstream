@@ -58,6 +58,8 @@ export class HlsSession {
   private readonly runDirs: string[] = []
   private run: Run | null = null
   private lastRequested = 0
+  private nextRequestId = 0
+  private newestRequestId = 0
   private crashes = 0
   private lastError: string | null = null
   private stopped = false
@@ -80,6 +82,7 @@ export class HlsSession {
 
   prewarm(segment: number): void {
     if (this.stopped) return
+    this.newestRequestId = ++this.nextRequestId
     this.lastRequested = segment
     if (!this.done.has(segment) && decideSegment(segment, false, this.view()) === 'restart') this.startRun(segment)
   }
@@ -87,6 +90,11 @@ export class HlsSession {
   async getSegment(n: number): Promise<string> {
     if (this.stopped) throw new TranscodeError('Playback session has ended')
     if (!Number.isInteger(n) || n < 0 || n >= segmentCount(this.info.duration)) throw new TranscodeError(`Segment ${n} out of range`)
+    // "Latest request wins": each call gets an id; only the newest one is allowed to trigger
+    // a restart. A stale call (superseded by a newer one) may still be served from a segment
+    // that's already done, or keep waiting, but must not fight the newest call over ffmpeg.
+    const requestId = ++this.nextRequestId
+    this.newestRequestId = requestId
     this.lastRequested = n
     const deadline = Date.now() + this.timeoutMs
     for (;;) {
@@ -95,6 +103,7 @@ export class HlsSession {
       const action = decideSegment(n, this.done.has(n), this.view())
       if (action === 'serve') return this.done.get(n)!
       if (action === 'restart') {
+        if (requestId !== this.newestRequestId) throw new TranscodeError('Segment request superseded')
         if (this.crashes >= 2) throw new TranscodeError(`ffmpeg failed repeatedly: ${this.lastError ?? 'unknown error'}`)
         this.startRun(n)
       }

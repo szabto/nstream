@@ -122,4 +122,46 @@ describe('HlsSession process control (fake ffmpeg)', () => {
     expect(signals).toContain('SIGCONT')
     await s.stop()
   })
+
+  it('a newer concurrent request supersedes an older one instead of restarting against it', async () => {
+    let spawnCount = 0
+    const s = new HlsSession({
+      input: 'x', info: { ...fakeInfo, duration: 600 }, audioIndex: null, burnSubtitleIndex: null, dir: tmp(), maxHeight: 1080, pollMs: 20,
+      spawn: (_cmd, args) => {
+        spawnCount++
+        const outDir = path.dirname(args[args.indexOf('-hls_segment_filename') + 1])
+        const start = Number(args[args.indexOf('-start_number') + 1])
+        const p = spawn('sleep', ['30'])
+        setTimeout(() => {
+          try { fs.writeFileSync(path.join(outDir, `seg${start}.ts`), '') } catch {}
+        }, 30)
+        return p
+      },
+    })
+    const p0 = s.getSegment(0)
+    const p50 = s.getSegment(50)
+    await expect(p0).rejects.toThrow(/superseded/)
+    await expect(p50).resolves.toMatch(/seg50\.ts$/)
+    expect(spawnCount).toBeLessThanOrEqual(3)
+    await s.stop()
+  })
+
+  it('an older request for an already-done segment still resolves after a newer request arrives', async () => {
+    let runDir = ''
+    const s = new HlsSession({
+      input: 'x', info: fakeInfo, audioIndex: null, burnSubtitleIndex: null, dir: tmp(), maxHeight: 1080, pollMs: 20,
+      spawn: (_cmd, args) => {
+        runDir = path.dirname(args[args.indexOf('-hls_segment_filename') + 1])
+        return spawn('sleep', ['30'])
+      },
+    })
+    const p0 = s.getSegment(0)
+    await new Promise((r) => setTimeout(r, 30))
+    fs.writeFileSync(path.join(runDir, 'seg0.ts'), '')
+    const p9 = s.getSegment(9)
+    const file = await p0
+    expect(fs.existsSync(file)).toBe(true)
+    await s.stop()
+    await p9.catch(() => {})
+  })
 })
