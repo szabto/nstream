@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import Fastify from 'fastify'
 import type { FastifyInstance } from 'fastify'
 import fastifyStatic from '@fastify/static'
@@ -43,6 +44,54 @@ export function registerStatic(app: FastifyInstance, dist: string): void {
   })
 }
 
+// Strips the port (and, for a bracketed IPv6 literal, the brackets) from a `Host` header,
+// lowercased. "[::1]:8090" -> "::1", "nStream.LAN:8090" -> "nstream.lan", "localhost" -> "localhost".
+export function hostnameOf(hostHeader: string): string {
+  const h = hostHeader.trim()
+  if (h.startsWith('[')) {
+    const end = h.indexOf(']')
+    return (end === -1 ? h.slice(1) : h.slice(1, end)).toLowerCase()
+  }
+  const idx = h.lastIndexOf(':')
+  return (idx === -1 ? h : h.slice(0, idx)).toLowerCase()
+}
+
+function extraAllowedHosts(): string[] {
+  return (process.env.ALLOWED_HOSTS ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
+}
+
+function systemHostnames(): Set<string> {
+  const names = new Set<string>(['localhost', '127.0.0.1', '::1'])
+  for (const addrs of Object.values(os.networkInterfaces())) {
+    for (const addr of addrs ?? []) names.add(addr.address.toLowerCase())
+  }
+  const hostname = os.hostname().toLowerCase()
+  names.add(hostname)
+  names.add(`${hostname}.local`)
+  return names
+}
+
+// DNS rebinding defence: a request's `Host` header is attacker-controlled (that's the whole
+// point of rebinding — a DNS name the attacker owns gets rebound to this machine's IP, so the
+// browser believes it's talking to e.g. evil.example even though the TCP connection goes to the
+// Mac), so `isAllowedOrigin`'s same-origin check (Origin == http://<Host>) is only meaningful if
+// the Host itself is one this server actually expects to be reached as. Checked on every route,
+// including GET and /internal/*, before anything else runs.
+export function isAllowedHost(hostHeader: string | undefined): boolean {
+  if (!hostHeader) return false
+  const name = hostnameOf(hostHeader)
+  if (systemHostnames().has(name)) return true
+  return extraAllowedHosts().includes(name)
+}
+
+export function registerHostGuard(app: FastifyInstance): void {
+  app.addHook('onRequest', async (req, reply) => {
+    if (!isAllowedHost(req.headers.host)) {
+      reply.code(421).send({ error: 'bad_host' })
+    }
+  })
+}
+
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'DELETE'])
 
 function extraAllowedOrigins(): string[] {
@@ -78,6 +127,7 @@ export function registerOriginGuard(app: FastifyInstance): void {
 export function buildApp(deps: AppDeps): FastifyInstance {
   const app = Fastify({ logger: { level: 'info' } })
 
+  registerHostGuard(app)
   registerOriginGuard(app)
 
   app.setErrorHandler((err, req, reply) => {

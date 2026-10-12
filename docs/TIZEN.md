@@ -113,13 +113,22 @@ reset it.
 - **App installs but shows "Server address" every launch** — the TV's Developer mode "Install
   path" sometimes reinstalls into a fresh app-data sandbox; this is expected after each
   `tizen install`, just re-enter the address once.
-- **"Could not reach that address" on Server address, or API calls silently fail (403
-  `forbidden_origin`)** — the server only accepts state-changing requests (login, settings,
-  starting playback, etc.) with no `Origin` header, a same-origin `Origin`, or one listed in the
-  optional `ALLOWED_ORIGINS` environment variable (comma-separated), as a defence against other
-  websites' pages making requests to your local server. Real Tizen TVs tested so far send no
-  `Origin` header at all, so this shouldn't normally come up — but if a future TV firmware
-  starts sending one (check the server logs, or a request-logging proxy) and it gets rejected,
-  set `ALLOWED_ORIGINS` to match, e.g. `ALLOWED_ORIGINS=http://my-tv-origin.example npm start`.
+- **"Could not reach that address" on Server address, or API calls silently fail with 421
+  `bad_host`** — every request must arrive with a `Host` header the server recognises: this
+  machine's `localhost`/`127.0.0.1`/`::1`, its own hostname (and `<hostname>.local`), or one of
+  its actual LAN IP addresses — this stops "DNS rebinding" (a hostile domain pointed at this
+  Mac's IP tricking a browser into treating it as same-origin). If you reach the server through
+  some other hostname (a reverse proxy, a custom local DNS entry like `nstream.lan`, etc.), add
+  it to the optional `ALLOWED_HOSTS` environment variable (comma-separated), e.g.
+  `ALLOWED_HOSTS=nstream.lan npm start`. Using a plain IP or `http://<mac-ip>:<port>` as the
+  Server address (as this doc recommends) never needs this.
+- **API calls silently fail with 403 `forbidden_origin`** — once the Host check above passes,
+  state-changing requests (login, settings, starting playback, etc.) are further only accepted
+  with no `Origin` header, a same-origin `Origin`, or one listed in the optional
+  `ALLOWED_ORIGINS` environment variable (comma-separated), as a defence against other websites'
+  pages making requests to your local server. Real Tizen TVs tested so far send no `Origin`
+  header at all, so this shouldn't normally come up — but if a future TV firmware starts sending
+  one and it gets rejected, set `ALLOWED_ORIGINS` to match, e.g.
+  `ALLOWED_ORIGINS=http://my-tv-origin.example npm start`.
 - **Playback stalls / "No peers yet"** — this is unrelated to Tizen packaging; the same cause as
   on the browser (torrent has no seeders right now).
