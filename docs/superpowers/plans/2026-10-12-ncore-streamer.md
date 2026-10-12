@@ -7458,3 +7458,86 @@ Option A agreed with the user: torrents still stop when playback ends (VIP, no h
 **Files:** `web/src/components/ReleasePicker.tsx`, `web/src/nav/useAutoFocus.ts` (new), `web/src/nav/focusMemory.ts` (new), `web/src/player/keys.ts`, `web/src/pages/*.tsx`, `web/src/components/Hero.tsx`, `web/src/player/Controls.tsx`, `web/src/pages/Player.tsx`, tests in `tests/web/`.
 
 - [ ] Steps: TDD the pure helpers; wire; `npm run typecheck`, `npx vitest run`, `npm run build`, `npm run tizen:build`; commit `fix: resolution tabs stay where the user puts them; real focus on page arrival; Back hides player controls`.
+
+---
+
+### Task 20: Ambient artwork follows focus + motion polish (user request 2026-10-12)
+
+**Behaviour:**
+- Home: a fixed full-bleed "ambient" backdrop layer behind the hero/rows shows the backdrop of the card currently focused (TV remote) or hovered (mouse); it crossfades (two stacked layers, opacity transition ~600 ms, previous image kept until the next has loaded via `Image().decode()`), with a gradient scrim so rows stay readable. The hero text block (title, year, rating, short overview, Play/More info) updates to the focused/hovered movie with a short fade/slide. Debounce focus/hover changes by ~250 ms so fast scrolling doesn't thrash; preload the backdrop of the next/previous card in the row. When nothing is focused/hovered it shows the trending hero.
+- Movie page uses the same ambient layer for its backdrop (fade in on load).
+- Motion (CSS only, transform/opacity — GPU-friendly for the TV; no layout-thrashing properties):
+  - page enter transition (fade + 12px rise, 250 ms) on route change;
+  - cards: focus/hover scale 1.08 + lift shadow + soft red glow ring, 200 ms ease-out; poster images fade in on load;
+  - rows: smooth horizontal scroll (`scroll-behavior: smooth`), arrow buttons fade;
+  - hero backdrop: slow Ken Burns zoom (scale 1 → 1.06 over 20 s, alternate);
+  - player: controls fade/slide, panels slide in from the right, buffering spinner pulse;
+  - buttons: press feedback (scale .96).
+  - `@media (prefers-reduced-motion: reduce)` disables all non-essential animation; `body.tv` uses the same animations (tuned durations).
+- Pure helper for the debounced "focused movie" selection is unit-tested (e.g. `createFocusDebouncer(ms)`), plus a test that the ambient layer picks the backdrop for the focused id and falls back to the hero.
+
+**Files:** `web/src/components/Ambient.tsx` (new), `web/src/ambient.ts` (new, focused-movie store/debouncer), `web/src/components/{Card,Row,Hero}.tsx`, `web/src/pages/{Home,Movie}.tsx`, `web/src/App.tsx` (route transition wrapper), `web/src/player/Controls.tsx`, `web/src/styles.css`, `tests/web/ambient.test.ts`.
+
+- [ ] Steps: TDD the pure helper; implement; `npm run typecheck`, `npx vitest run`, `npm run build`, `npm run tizen:build`; commit `feat(web): ambient artwork follows focus; motion polish`.
+
+---
+
+### Task 21: Playback modes — keyframe index, remux sessions, direct file route, mode selection (server)
+
+Spec §15.1. **Files:** `src/transcode/mkvCues.ts` (new), `src/transcode/modes.ts` (new), `src/transcode/remuxArgs.ts` (new), `src/transcode/hlsSession.ts` (support remux runs), `src/transcode/probe.ts` (DV profile, audio codec details), `src/playback/manager.ts`, `src/api/sessions.ts`, tests.
+
+**Interfaces:**
+- `ClientCaps = { client: 'tizen' | 'browser'; video: string[] /* e.g. ['h264','hevc','hevc10','av1','vp9'] */; hdr: boolean; audio: string[] /* e.g. ['aac','ac3','eac3','opus','mp3'] */; containers: string[] /* tizen: ['mkv','mp4','ts']; browser: [] */ }`. `StartRequest` gains `caps?: ClientCaps` and `forceTranscode?: boolean`. Missing caps → browser defaults `{ client:'browser', video:['h264'], hdr:false, audio:['aac','mp3'], containers:[] }`.
+- `probe.ts`: `VideoInfo` gains `bitDepth: number`, `dvProfile: number | null`, `dvCompatId: number | null` (from the DOVI side data `dv_profile`, `dv_bl_signal_compatibility_id`); `MediaInfo` gains `container: string` (format_name first token: 'matroska' | 'mov' | 'mpegts' | …) and `bitRate: number | null`.
+- `modes.ts`: `choosePlayback(info, caps, opts: { audioIndex: number | null; burnImageSub: boolean; forceTranscode: boolean; hasKeyframes: boolean }): { mode: 'direct' | 'remux' | 'transcode'; audio: 'copy' | 'aac' | 'eac3'; reason: string }`. Rules: forceTranscode/burnImageSub → transcode; video not decodable by caps (codec + 10-bit + HDR need) or DV profile 5 (dvCompatId 0) → transcode; tizen + container in caps.containers + audio codec in caps.audio → direct; else (keyframes known) → remux with audio copy if supported else (tizen ? 'eac3' : 'aac'); else → transcode. Exhaustive table-driven unit tests.
+- `mkvCues.ts`: `readMkvKeyframes(read: (offset: number, length: number) => Promise<Buffer>, size: number, videoTrackNumber: number): Promise<number[] | null>` — EBML parser: Segment → SeekHead → Cues position (fallback: scan the last 16 MiB for the Cues element ID 0x1C53BB6B) → CuePoints filtered by CueTrack, CueTime × TimestampScale (from Info, default 1 000 000 ns) → sorted seconds. Returns null on any parse failure. Unit tests use a tiny MKV generated with ffmpeg (`-c:v libx264 -g 48` 10 s) and compare against `ffprobe -skip_frame nokey` keyframe times (±1 ms).
+- Remux segment plan: `planSegments(keyframes: number[], duration: number, target = 6): number[]` → segment start times (greedy: next start = first keyframe ≥ previous start + target; last segment to duration). Playlist durations from consecutive starts. Unit-tested.
+- Remux ffmpeg (`remuxArgs.ts`): `-ss <segStart[S]> -copyts -start_at_zero -i <input> -map 0:v:0 -c:v copy [-bsf:v hevc_mp4toannexb|h264_mp4toannexb as needed] -map 0:a:<i> -c:a copy|aac -ac 2 -b:a 192k|eac3 -b:a 640k -f segment -segment_format mpegts -segment_times <segStart[S+1..] comma list> -segment_start_number S -segment_list <run>/list.csv -segment_list_type csv -segment_list_flags +live -reset_timestamps 0 <run>/seg%d.ts`. A segment is complete when it appears in list.csv (parse per poll). HlsSession gets a `kind: 'transcode' | 'remux'` with the remux plan; restart/supersede/throttle logic shared. Integration test with the real fixture: remux session serves seg 0 and a restarted seg N whose first video PTS equals the planned start (±0.05 s).
+- Manager: `start()` computes mode (probe + keyframes once per torrent, cached with info); `SessionInfo` gains `mode`, `modeReason`, `directUrl: string | null` (`/stream/:sid/file`). New route `GET /stream/:sid/file` → `sendRange` of the video file (host-guarded like everything else; touches lastSeen).
+- Remux playlist route reuses `/stream/:sid/index.m3u8` (playlist from the remux plan).
+
+- [ ] Steps: TDD each pure module, then integration; full suite, typecheck, build; commit `feat(playback): direct play and keyframe-accurate remux modes`.
+
+---
+
+### Task 22: Clients — Tizen AVPlay player and capability reporting (web)
+
+Spec §15.1. **Files:** `web/src/player/caps.ts` (new), `web/src/player/avplay.ts` (new), `web/src/pages/Player.tsx`, `web/src/player/Controls.tsx`, `tizen/config.xml` (webapis script + any required privilege), `web/index.html` (load `$WEBAPIS/webapis/webapis.js` only in the Tizen build), tests.
+
+- `caps.ts`: `detectCaps(): ClientCaps` — Tizen: `webapis.avplay` present → `{ client:'tizen', video:['h264','hevc','hevc10','av1','vp9'], hdr:true, audio:['aac','ac3','eac3','mp3','opus','flac','pcm'], containers:['mkv','mp4','ts'] }` (refine with `webapis.productinfo` if available); browser: `MediaSource.isTypeSupported` probes for `avc1.640028`, `hvc1.1.6.L153.B0` (hevc), `hvc1.2.4.L153.B0` (hevc10), `av01.0.08M.08`, audio `mp4a.40.2`, `ac-3`, `ec-3`; hdr via `matchMedia('(dynamic-range: high)')`. Pure mapping part unit-tested with stubbed probes.
+- `avplay.ts`: thin wrapper `createAvPlayer(el: HTMLElement): { open(url): Promise<void>; play(); pause(); seek(sec): Promise<void>; currentTime(); duration(); tracks(): { audio: Track[]; text: Track[] }; selectAudio(i); selectText(i | null); onBuffering(cb); onSubtitle(cb); onEnded(cb); close() }` over `webapis.avplay` (open → setDisplayRect full screen → prepareAsync → play; seekTo in ms; getTotalTrackInfo/setSelectTrack; setListener for buffering/subtitle/ended). Player uses it when `SessionInfo.mode === 'direct'` (url = apiUrl(directUrl)) or `mode === 'remux'` on Tizen (HLS url); hls.js remains for browser remux/transcode. Controls/keys/progress/status polling unchanged in behaviour; audio/subtitle track switches in direct mode call AVPlay (no server restart); external .srt still via the existing subtitle feeder overlay rendered in a positioned `<div>` (AVPlay renders below the DOM).
+- Player shows the mode badge and a "Force transcode" item in the Quality panel (restarts with `forceTranscode: true` at the current position).
+- Browser: sends caps; HEVC remux plays through hls.js when supported, otherwise the server falls back to transcode.
+
+- [ ] Steps: TDD caps mapping + avplay wrapper (with a fake `webapis.avplay`); wire; typecheck/tests/build/tizen:build; commit `feat(tv): native AVPlay direct play; client capability negotiation`.
+
+---
+
+### Task 23: Buffering & storage modes (rolling memory window / full download + seeding)
+
+Spec §15.2. **Files:** `src/torrent/hybridStore.ts` (new), `src/torrent/window.ts` (new), `src/torrent/engine.ts`, `src/playback/manager.ts`, `src/settings/settings.ts`, `src/api/setup.ts` (settings schema), `src/api/torrents.ts`, `web/src/pages/{Settings,Torrents,Movie}.tsx`, tests.
+
+- Settings: `memoryLimitMb` (default 2048), `readAheadSec` (60), `keepBehindSec` (60), `storageMode: 'rolling' | 'full'` (default 'rolling'), `uploadLimitKbps` (0 = unlimited). Settings page shows capacity estimates: `minutes = memoryLimitMb*8 / (mbps*60)` for 4K remux 80, 4K WEB 25, 1080p 12, 720p 5 Mbit/s (pure `capacityMinutes(memMb, mbps)` unit-tested).
+- `hybridStore.ts`: an abstract-chunk-store compatible store (`put/get/close/destroy`, chunkLength) that keeps chunks in a Map up to `memoryLimitBytes`, spilling further chunks to a temp file-backed store under `data/spill/<torrentId>` and deleting them on `evict(index)`/`destroy`; `evict(index)` frees memory or disk for a chunk. Unit tests for put/get/evict/spill accounting.
+- `window.ts`: pure `windowPieces({ positionSec, durationSec, fileOffset, fileLength, pieceLength, readAheadSec, keepBehindSec }): { keepFrom: number; keepTo: number; fetchFrom: number; fetchTo: number }` mapping time → byte offset by average bitrate (fileLength/duration), unit-tested.
+- Engine: `open(buf, key, { mode, memoryLimitBytes })`: rolling → WebTorrent `store` = hybridStore, no `video.select()` of the whole file (only head/tail prefetch + window selection), pieces outside [keepFrom,keepTo] are evicted from the store and cleared from the bitfield (so they are re-fetched if needed and not offered to peers); full → current disk store + whole-file selection. `setWindow(position)` called by the manager on each progress report and on segment requests (segment n → position n·6 / remux start time). Global `client.throttleUpload(limit)`.
+- Full mode keeps seeding: on session end the torrent is NOT closed; the manager keeps a set of seeding torrents (persisted in cache_entries `seeding` column, migration 3), restored on startup; status page lists seeding torrents with pause/resume (`POST /api/torrents/:id/seeding {enabled}`); LRU eviction never removes a seeding torrent (pause first).
+- Movie page: "Download & seed this one" toggle per start (`StartRequest.storageMode?`).
+- Status page live card: window bar (behind / playhead / ahead over the file), memory used vs limit, spilled bytes; seeding list with ↑ speed and ratio.
+
+- [ ] Steps: TDD pure parts and store; integration test with the local seeder (rolling: memory bounded, evicted pieces re-fetched on seek back); typecheck/tests/build; commit `feat(torrent): rolling memory window, full download + seeding, upload limit`.
+
+---
+
+### Task 24: Docker image for the NAS + NVENC encoder backend + file secrets
+
+Spec §15.3. **Files:** `Dockerfile`, `.dockerignore`, `docker-compose.yml`, `docs/DOCKER.md`, `src/transcode/encoders.ts` (new), `src/transcode/ffmpegArgs.ts`, `src/settings/fileSecrets.ts` (new), `src/main.ts`, `src/config.ts`, tests.
+
+- `encoders.ts`: `type Encoder = 'videotoolbox' | 'nvenc' | 'cpu'`; `detectEncoder(ffmpegEncodersOutput: string, platform: string): Encoder` (darwin + h264_videotoolbox → videotoolbox; h264_nvenc present → nvenc; else cpu); env `ENCODER` overrides. `buildFfmpegArgs` takes `encoder`: nvenc path = `-hwaccel cuda -hwaccel_output_format cuda`, scaling `scale_cuda=W:H` (HDR: `tonemap_cuda`/`scale_cuda` with `format=nv12` or a `zscale+tonemap` CPU fallback if the CUDA tone-map filter is unavailable in the build — detect via `ffmpeg -filters`), encoder `h264_nvenc -preset p4 -tune ll -rc vbr`, keyframes forced as today; cpu path = software decode, `scale`, `libx264 -preset veryfast`. Table-driven arg tests per encoder; existing VideoToolbox args unchanged.
+- `fileSecrets.ts`: `fileSecretStore(path, key: Buffer): SecretStore` (AES-256-GCM, JSON map, 0600 perms); main picks Keychain on darwin unless `SECRET_STORE=file`, file store elsewhere with key from `SECRET_KEY` (hex/base64) or `/run/secrets/nstream_key`; refuse to start with a clear error if neither exists. Unit tests (round-trip, wrong key fails, perms).
+- Dockerfile: stage 1 `node:25` builds web (`npm ci && npm run build`); stage 2 runtime `nvidia/cuda:12.x-runtime-ubuntu24.04` (or the closest available) + Node 25 + an ffmpeg build with `--enable-nvenc --enable-cuda --enable-cuvid --enable-libnpp` (e.g. jellyfin-ffmpeg 7 portable build or BtbN static GPL build — pick one that includes nvenc and cuda filters, document why), copies app, `ENV DATA_DIR=/data PORT=8080 HOST=0.0.0.0`, `EXPOSE 8080`, healthcheck `/api/health`, runs as non-root.
+- docker-compose: `network_mode: host`, `volumes: ./data:/data`, GPU reservation (`deploy.resources.reservations.devices: [{driver: nvidia, count: 1, capabilities: [gpu, video, compute, utility]}]`), env `SECRET_KEY`, `ALLOWED_HOSTS`, `ENCODER=nvenc`.
+- docs/DOCKER.md: install NVIDIA driver + nvidia-container-toolkit on the NAS, verify `nvidia-smi` in a container, generate SECRET_KEY, `docker compose up -d`, first-run setup, point the TV app (Settings → Server address) at `http://<nas-ip>:8080`, P1000 notes (NVENC H.264/HEVC, NVDEC HEVC 10-bit, no session limit), troubleshooting.
+- Verification here (no NVIDIA GPU on the Mac): `docker build` must succeed (if Docker daemon available) and the container must start in `ENCODER=cpu` mode and answer `/api/health`; NVENC arg generation is covered by unit tests; real GPU verification happens on the NAS during acceptance.
+
+- [ ] Steps: TDD encoders + fileSecrets; Dockerfile/compose/docs; `docker build` + CPU-mode container smoke test; commit `feat: Docker image for NAS with NVENC backend and file secret store`.
