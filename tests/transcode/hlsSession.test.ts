@@ -18,7 +18,7 @@ import { execFileSync } from 'node:child_process'
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ns-hls-'))
 const fakeInfo: MediaInfo = {
   duration: 60, container: 'matroska', bitRate: null, startTime: 0,
-  video: { codec: 'h264', width: 1280, height: 720, hdr: false, bitDepth: 8, dvProfile: null, dvCompatId: null }, audio: [], subtitles: [],
+  video: { codec: 'h264', width: 1280, height: 720, hdr: false, bitDepth: 8, dvProfile: null, dvCompatId: null, pixFmt: 'yuv420p' }, audio: [], subtitles: [],
 }
 
 describe.skipIf(!hasFfmpeg)('HlsSession with real ffmpeg', () => {

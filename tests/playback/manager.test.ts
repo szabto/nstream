@@ -13,6 +13,7 @@ import type { MediaInfo } from '../../src/transcode/probe.ts'
 import type { HlsSessionOptions } from '../../src/transcode/hlsSession.ts'
 import type { Release } from '../../src/ncore/types.ts'
 import { NotFoundError } from '../../src/errors.ts'
+import { KeyframeTimeoutError } from '../../src/playback/keyframes.ts'
 import { segmentAt as planSegmentAt } from '../../src/transcode/remuxArgs.ts'
 import type { ClientCaps } from '../../src/transcode/modes.ts'
 
@@ -26,7 +27,7 @@ const info: MediaInfo = {
   container: 'matroska',
   bitRate: null,
   startTime: 0,
-  video: { codec: 'h264', width: 1920, height: 1080, hdr: false, bitDepth: 8, dvProfile: null, dvCompatId: null },
+  video: { codec: 'h264', width: 1920, height: 1080, hdr: false, bitDepth: 8, dvProfile: null, dvCompatId: null, pixFmt: 'yuv420p' },
   audio: [
     { index: 0, lang: 'eng', codec: 'ac3', profile: null, channels: 6, title: null, isDefault: true },
     { index: 1, lang: 'hun', codec: 'ac3', profile: null, channels: 6, title: null, isDefault: false },
@@ -391,6 +392,31 @@ describe('PlaybackManager', () => {
       await mgr.start({ tmdbId: 1, torrentId: '42', audioIndex: 0 })
       expect(readKeyframes).toHaveBeenCalledTimes(1)
       expect(readKeyframes).toHaveBeenCalledWith(expect.objectContaining({ key: '42' }), expect.objectContaining({ container: 'matroska' }))
+    })
+
+    it('forceTranscode skips the keyframe read entirely; a later normal start reads it', async () => {
+      const { mgr, readKeyframes } = setup()
+      readKeyframes.mockResolvedValue(every2s(6000))
+      expect((await mgr.start({ tmdbId: 1, torrentId: '42', forceTranscode: true })).mode).toBe('transcode')
+      expect(readKeyframes).not.toHaveBeenCalled()
+      expect((await mgr.start({ tmdbId: 1, torrentId: '42' })).mode).toBe('remux')
+      expect(readKeyframes).toHaveBeenCalledTimes(1)
+    })
+
+    it('a failed/timed-out keyframe read is not cached: transcode now, retried on the next start', async () => {
+      const { mgr, readKeyframes } = setup()
+      readKeyframes.mockRejectedValueOnce(new KeyframeTimeoutError()).mockResolvedValue(every2s(6000))
+      expect((await mgr.start({ tmdbId: 1, torrentId: '42' })).mode).toBe('transcode')
+      expect((await mgr.start({ tmdbId: 1, torrentId: '42' })).mode).toBe('remux')
+      await mgr.start({ tmdbId: 1, torrentId: '42' })
+      expect(readKeyframes).toHaveBeenCalledTimes(2)
+    })
+
+    it('a real "no index" result (null) is cached', async () => {
+      const { mgr, readKeyframes } = setup()
+      await mgr.start({ tmdbId: 1, torrentId: '42' })
+      await mgr.start({ tmdbId: 1, torrentId: '42' })
+      expect(readKeyframes).toHaveBeenCalledTimes(1)
     })
 
     it('directFile() refreshes the idle timer (the viewer is streaming it); file() does not', async () => {

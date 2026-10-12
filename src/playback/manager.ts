@@ -94,7 +94,10 @@ export interface ManagerDeps {
   internalBaseUrl: string
   getSettings: () => { lang: Lang; cacheLimitGb: number }
   probe?: (input: string) => Promise<MediaInfo>
-  /** Video keyframe times (raw container timestamps) from the file's index; null when unavailable. */
+  /**
+   * Video keyframe times (raw container timestamps) from the file's index; null when the file has
+   * no usable index (cached). A rejection (e.g. timeout) is transient: not cached, retried next start.
+   */
   readKeyframes?: (torrent: OpenedTorrent, info: MediaInfo) => Promise<number[] | null>
   createSession?: (opts: HlsSessionOptions) => HlsLike
   idleMs?: number
@@ -214,7 +217,6 @@ export class PlaybackManager {
       }
     }
     const media = entry.info
-    if (entry.keyframes === undefined) entry.keyframes = await this.readKeyframes(torrent, media).catch(() => null)
     entry.subtitles = [...media.subtitles, ...externalSubtitleTracks(torrent)]
 
     const settings = this.deps.getSettings()
@@ -222,6 +224,10 @@ export class PlaybackManager {
     const chosenSub = req.subtitleId ? entry.subtitles.find((s) => s.id === req.subtitleId) : undefined
     const burn = chosenSub && chosenSub.kind === 'image' && !chosenSub.external ? chosenSub : null
 
+    // Forced transcode never needs the index — don't spend a (possibly slow) read on it.
+    if (entry.keyframes === undefined && req.forceTranscode !== true) {
+      entry.keyframes = await this.readKeyframes(torrent, media).catch(() => undefined)
+    }
     const plan = remuxPlan(entry.keyframes, media)
     const caps = req.caps ?? BROWSER_DEFAULT_CAPS
     const modeOpts = { audioIndex, burnImageSub: burn !== null, forceTranscode: req.forceTranscode === true, hasKeyframes: plan !== null }

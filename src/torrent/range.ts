@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream'
 import type { FastifyReply } from 'fastify'
 import type { StreamableFile } from './engine.ts'
 
@@ -37,5 +38,10 @@ export function sendRange(
     .header('content-type', contentType)
     .header('content-length', String(end - start + 1))
   if (range) reply.header('content-range', `bytes ${start}-${end}/${file.length}`)
+  // Fastify auto-creates HEAD routes and drains (resume()s) whatever stream the GET handler
+  // returns — for a torrent file that would download the whole range. Never open the file for
+  // HEAD. An empty stream (rather than an empty string/undefined, for which Fastify's HEAD
+  // handler overwrites content-length with 0) keeps the real headers intact.
+  if (reply.request.method === 'HEAD') return reply.send(Readable.from([]))
   return reply.send(file.createReadStream({ start, end }))
 }

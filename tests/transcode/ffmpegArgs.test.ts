@@ -4,7 +4,7 @@ import type { MediaInfo } from '../../src/transcode/probe.ts'
 
 const info = (codec: string, w: number, h: number, hdr = false): MediaInfo => ({
   duration: 600, container: 'matroska', bitRate: null, startTime: 0,
-  video: { codec, width: w, height: h, hdr, bitDepth: hdr ? 10 : 8, dvProfile: null, dvCompatId: null }, audio: [], subtitles: [],
+  video: { codec, width: w, height: h, hdr, bitDepth: hdr ? 10 : 8, dvProfile: null, dvCompatId: null, pixFmt: hdr ? 'yuv420p10le' : 'yuv420p' }, audio: [], subtitles: [],
 })
 const job = (over: Partial<Parameters<typeof buildFfmpegArgs>[0]> = {}) => ({
   input: 'http://127.0.0.1:8080/internal/file/s1', info: info('h264', 1920, 1080), startSegment: 0, audioIndex: 0,

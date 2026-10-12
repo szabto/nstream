@@ -12,6 +12,8 @@ export interface VideoInfo {
   dvProfile: number | null
   /** dv_bl_signal_compatibility_id: 0 = no compatible base layer (profile 5), 1 = HDR10, 2 = SDR, 4 = HLG. */
   dvCompatId: number | null
+  /** ffprobe pix_fmt (e.g. 'yuv420p', 'yuv422p', 'yuv420p10le'); null when not reported. */
+  pixFmt: string | null
 }
 
 export interface AudioTrack {
@@ -124,6 +126,7 @@ export function parseProbe(json: unknown): MediaInfo {
       bitDepth: bitDepth(v),
       dvProfile: num(dovi?.dv_profile),
       dvCompatId: num(dovi?.dv_bl_signal_compatibility_id),
+      pixFmt: typeof v.pix_fmt === 'string' && v.pix_fmt ? v.pix_fmt : null,
     },
     audio,
     subtitles,

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll } from 'vitest'
 import fs from 'node:fs'
 import { Readable } from 'node:stream'
-import { readFileKeyframes, readRange } from '../../src/playback/keyframes.ts'
+import { KeyframeTimeoutError, readFileKeyframes, readRange } from '../../src/playback/keyframes.ts'
 import type { StreamableFile } from '../../src/torrent/engine.ts'
 import { hasFfmpeg, makeKeyframeMkv, probeKeyframes } from '../helpers/media.ts'
 
@@ -27,6 +27,23 @@ describe('readRange', () => {
   })
 })
 
+describe('readRange settles when its stream is destroyed', () => {
+  it('rejects on close before end (e.g. destroyed after a timeout)', async () => {
+    const s = new Readable({ read() {} })
+    const file: StreamableFile = { name: 'x', length: 100, createReadStream: () => s }
+    const p = readRange(file, 0, 10)
+    s.destroy()
+    await expect(p).rejects.toThrow(/closed/)
+  })
+  it('rejects on stream error', async () => {
+    const s = new Readable({ read() {} })
+    const file: StreamableFile = { name: 'x', length: 100, createReadStream: () => s }
+    const p = readRange(file, 0, 10)
+    s.destroy(new Error('boom'))
+    await expect(p).rejects.toThrow('boom')
+  })
+})
+
 describe.skipIf(!hasFfmpeg)('readFileKeyframes', () => {
   let mkv: string
   beforeAll(() => { mkv = makeKeyframeMkv({ seconds: 8, gop: 48 }) }, 60_000)
@@ -44,7 +61,7 @@ describe.skipIf(!hasFfmpeg)('readFileKeyframes', () => {
 })
 
 describe('readFileKeyframes timeout', () => {
-  it('gives up (null) and destroys pending streams when data never arrives', async () => {
+  it('times out with KeyframeTimeoutError (transient, not "no index") and destroys pending streams', async () => {
     const streams: Readable[] = []
     const file: StreamableFile = {
       name: 'x', length: 1_000_000,
@@ -54,7 +71,7 @@ describe('readFileKeyframes timeout', () => {
         return s
       },
     }
-    expect(await readFileKeyframes(file, 'matroska', 50)).toBeNull()
+    await expect(readFileKeyframes(file, 'matroska', 50)).rejects.toBeInstanceOf(KeyframeTimeoutError)
     expect(streams.length).toBeGreaterThan(0)
     expect(streams.every((s) => s.destroyed)).toBe(true)
   })

@@ -47,7 +47,7 @@ describe('segmentAt', () => {
 
 const info = (codec = 'h264', container = 'matroska'): MediaInfo => ({
   duration: 40, container, bitRate: null, startTime: 0,
-  video: { codec, width: 1920, height: 1080, hdr: false, bitDepth: 8, dvProfile: null, dvCompatId: null },
+  video: { codec, width: 1920, height: 1080, hdr: false, bitDepth: 8, dvProfile: null, dvCompatId: null, pixFmt: 'yuv420p' },
   audio: [
     { index: 0, lang: 'eng', codec: 'truehd', profile: null, channels: 8, title: null, isDefault: true },
     { index: 1, lang: 'hun', codec: 'ac3', profile: null, channels: 6, title: null, isDefault: false },

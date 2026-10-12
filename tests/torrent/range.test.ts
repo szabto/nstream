@@ -44,4 +44,39 @@ describe('sendRange', () => {
     expect(res.statusCode).toBe(416)
     expect(res.headers['content-range']).toBe('bytes */10')
   })
+
+  describe('HEAD (Fastify auto-creates HEAD routes and drains a returned stream)', () => {
+    const opened: { start: number; end: number }[] = []
+    const spy = { name: 'f', length: 10, createReadStream: (r: { start: number; end: number }) => { opened.push(r); return Readable.from([data.subarray(r.start, r.end + 1)]) } }
+    const headApp = Fastify()
+    headApp.get('/f', (req, reply) => sendRange(reply, spy, req.headers.range, 'video/x-matroska'))
+
+    it('without Range: 200 + full-size headers, empty body, file never opened', async () => {
+      const res = await headApp.inject({ method: 'HEAD', url: '/f' })
+      expect(res.statusCode).toBe(200)
+      expect(res.headers['content-length']).toBe('10')
+      expect(res.headers['accept-ranges']).toBe('bytes')
+      expect(res.headers['content-type']).toBe('video/x-matroska')
+      expect(res.headers['content-range']).toBeUndefined()
+      expect(res.body).toBe('')
+      expect(opened).toEqual([])
+    })
+
+    it('with Range: 206 + content-range, empty body, file never opened', async () => {
+      const res = await headApp.inject({ method: 'HEAD', url: '/f', headers: { range: 'bytes=2-5' } })
+      expect(res.statusCode).toBe(206)
+      expect(res.headers['content-length']).toBe('4')
+      expect(res.headers['content-range']).toBe('bytes 2-5/10')
+      expect(res.body).toBe('')
+      expect(opened).toEqual([])
+    })
+
+    it('unsatisfiable stays 416; GET still streams', async () => {
+      expect((await headApp.inject({ method: 'HEAD', url: '/f', headers: { range: 'bytes=50-' } })).statusCode).toBe(416)
+      expect(opened).toEqual([])
+      const get = await headApp.inject({ url: '/f', headers: { range: 'bytes=2-5' } })
+      expect(get.body).toBe('2345')
+      expect(opened).toEqual([{ start: 2, end: 5 }])
+    })
+  })
 })

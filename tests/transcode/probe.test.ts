@@ -9,7 +9,7 @@ describe('parseProbe', () => {
   it('extracts duration, video, audio and subtitle tracks with type-relative indexes', () => {
     const info = parseProbe(raw)
     expect(info.duration).toBeCloseTo(8160.512)
-    expect(info.video).toEqual({ codec: 'hevc', width: 3840, height: 1608, hdr: true, bitDepth: 10, dvProfile: null, dvCompatId: null })
+    expect(info.video).toEqual({ codec: 'hevc', width: 3840, height: 1608, hdr: true, bitDepth: 10, dvProfile: null, dvCompatId: null, pixFmt: 'yuv420p10le' })
     expect(info.container).toBe('matroska')
     expect(info.bitRate).toBeNull()
     expect(info.startTime).toBe(0)
@@ -47,6 +47,8 @@ describe('parseProbe', () => {
     expect(parseProbe({ ...raw, streams: [{ ...v, pix_fmt: 'yuv420p12le' }] }).video.bitDepth).toBe(12)
     expect(parseProbe({ ...raw, streams: [{ ...v, pix_fmt: 'yuv420p', bits_per_raw_sample: '10' }] }).video.bitDepth).toBe(10)
     expect(parseProbe({ ...raw, streams: [{ ...v, pix_fmt: undefined }] }).video.bitDepth).toBe(8)
+    expect(parseProbe({ ...raw, streams: [{ ...v, pix_fmt: 'yuv422p' }] }).video.pixFmt).toBe('yuv422p')
+    expect(parseProbe({ ...raw, streams: [{ ...v, pix_fmt: undefined }] }).video.pixFmt).toBeNull()
   })
 
   it('reports container (first format_name token), overall bit rate, start time and audio profile', () => {
