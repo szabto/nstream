@@ -7576,3 +7576,22 @@ Spec §15.3. **Files:** `Dockerfile`, `.dockerignore`, `docker-compose.yml`, `do
 - Tests: queue limit and FIFO promotion; pause/resume; remove with/without files; persistence + restore; cache_full; completion → seeding; viewer + download share one torrent; eviction never removes downloads.
 
 - [ ] Steps: TDD; integration test with the local seeder (download completes without a viewer, then seeds); full suite, typecheck, build, tizen:build; commit `feat: background downloads queue`.
+
+---
+
+### Task 27: TV player polish — stats panel, TV-only control cleanup, in-app trailer (user feedback 2026-10-12)
+
+**Behaviour:**
+- On the TV (`body.tv` / `isTizen()`): hide the player's top back arrow (Back key does it); hide volume/mute and fullscreen controls in every engine/mode (hls.js transcode included). Browser keeps all of them.
+- Stats panel ("nerd stats") rendered inside the controls overlay so it shows/hides with the bottom bar (same visibility/auto-hide logic); in the browser also toggled by the `i` key (persisted per device). Content (show "—" when unknown):
+  - Movie: title (year), release name.
+  - Playback: mode + reason, engine (AVPlay / hls.js), device name.
+  - Video: source codec, resolution, bit depth, HDR/DV, container, source average bitrate (file size ÷ duration); output: "original" or encoder (VideoToolbox/NVENC/CPU) + target bitrate/resolution.
+  - Audio: source codec/channels/language → output codec (copy/AAC/EAC3); active subtitle.
+  - Torrent: nCore seeders/leechers and availability, connected peers, ↓/↑ speed, file progress %, buffer ahead (s), rolling window + memory used (when rolling).
+  - Session: segments ready, encoder running/paused, last error.
+  Server: extend `SessionInfo` with a `media` summary (codecs, resolution, bitDepth, hdr/dv, container, avgBitrate, chosen audio/output, encoder + target bitrate) and `release` (name, seeders, leechers, size); extend `GET /api/sessions/:id/status` with buffer-ahead/segments/window/memory fields as available. Pure formatting helpers (bitrate/size/channel labels) unit-tested.
+- Trailer: the movie page "Trailer" opens an in-app modal with a YouTube embed (`https://www.youtube-nocookie.com/embed/<key>?autoplay=1&rel=0`) instead of navigating away; Back/Escape closes it and restores focus to the Trailer button; works on TV and browser. Add `https://www.youtube-nocookie.com` to whatever Tizen config is needed (config.xml `<access>` already allows `*` — verify) and keep the Host/Origin guards untouched (embed is client-side).
+- Files: `web/src/player/{Controls.tsx,StatsPanel.tsx,stats.ts}`, `web/src/pages/{Player,Movie}.tsx`, `web/src/components/TrailerModal.tsx`, `web/src/styles.css`, `src/playback/manager.ts` (+ types), `src/api/sessions.ts`, tests.
+
+- [ ] Steps: TDD pure helpers + server fields; UI; typecheck/tests/build/tizen:build; commit `feat(tv): player stats panel, TV control cleanup, in-app trailer`.
