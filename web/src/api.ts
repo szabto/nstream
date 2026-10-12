@@ -33,9 +33,10 @@ export class ApiError extends Error {
 
 const AUTH_CODES = new Set(['ncore_auth', 'tmdb_auth', 'not_configured'])
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, keepalive = false): Promise<T> {
   const res = await fetch(apiUrl(path), {
     method,
+    keepalive,
     headers: body === undefined ? undefined : { 'content-type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
@@ -63,8 +64,9 @@ export const api = {
   setWatched: (id: number, watched: boolean) => request<Progress>('POST', `/api/movies/${id}/watched`, { watched }),
   startSession: (req: StartRequest) => request<SessionInfo>('POST', '/api/sessions', req),
   sessionStatus: (id: string) => request<PlaybackStatus>('GET', `/api/sessions/${id}/status`),
-  reportProgress: (id: string, position: number, duration: number) =>
-    request<{ ok: true }>('POST', `/api/sessions/${id}/progress`, { position, duration }),
+  /** `keepalive`: the final report on leaving the player, so it survives page teardown. */
+  reportProgress: (id: string, position: number, duration: number, keepalive = false) =>
+    request<{ ok: true }>('POST', `/api/sessions/${id}/progress`, { position, duration }, keepalive),
   endSession: (id: string) => {
     void fetch(apiUrl(`/api/sessions/${id}`), { method: 'DELETE', keepalive: true }).catch(() => {})
   },

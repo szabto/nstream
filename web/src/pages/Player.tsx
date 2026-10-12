@@ -15,6 +15,7 @@ import { playerArrowAction, playerBackAction, shouldBlurOnHide } from '../player
 import { avMedia, videoMedia } from '../player/media.ts'
 import type { MediaControl } from '../player/media.ts'
 import { avAudioIndex, avTextIndex } from '../player/nativeTracks.ts'
+import { leaveSession, qualityUrl } from '../player/sessionFlow.ts'
 import { CueList, SubtitleFeeder } from '../player/subtitles.ts'
 
 const HLS_CONFIG = {
@@ -103,15 +104,15 @@ export function Player() {
 
   // Dedupes back-to-back reports of the same position (e.g. a <video> fires pause then ended).
   const lastReport = useRef<{ sessionId: string; t: number; at: number } | null>(null)
-  const report = useCallback(() => {
+  const report = useCallback((final = false): Promise<unknown> => {
     const t = mediaRef.current?.time() ?? 0
     const s = sessionRef.current
-    if (!s || t <= 0) return
+    if (!s || t <= 0) return Promise.resolve()
     const last = lastReport.current
     const at = Date.now()
-    if (last && last.sessionId === s.sessionId && Math.abs(last.t - t) < 0.5 && at - last.at < 2000) return
+    if (last && last.sessionId === s.sessionId && Math.abs(last.t - t) < 0.5 && at - last.at < 2000) return Promise.resolve()
     lastReport.current = { sessionId: s.sessionId, t, at }
-    void api.reportProgress(s.sessionId, t, s.duration).catch(() => {})
+    return api.reportProgress(s.sessionId, t, s.duration, final).catch(() => {})
   }, [])
 
   const setActiveMedia = (m: MediaControl) => {
@@ -266,12 +267,14 @@ export function Player() {
 
   // Leave: save progress, stop the server session.
   useEffect(() => () => {
-    report()
+    // Read the position before the players are torn down; end the session only once it's saved.
+    const finalReport = report(true)
     hlsRef.current?.destroy()
     feederRef.current?.stop()
     // AVPlay keeps decoding onto its video plane after the page moves on unless it is closed.
     avRef.current?.close()
-    if (sessionRef.current) api.endSession(sessionRef.current.sessionId)
+    const s = sessionRef.current
+    if (s) void leaveSession(() => finalReport, () => api.endSession(s.sessionId))
   }, [report])
 
   // Progress every 10 s + on pause/end; buffering state from media events.
@@ -415,7 +418,7 @@ export function Player() {
 
   const onQuality = (torrentId: string) => {
     if (!session || torrentId === session.torrentId) return
-    navigate(`/watch/${tmdbId}?torrent=${torrentId}&t=${Math.floor(now())}`, { replace: true })
+    navigate(qualityUrl(tmdbId, torrentId, now(), storageRef.current), { replace: true })
   }
 
   const toggleFullscreen = () => {
