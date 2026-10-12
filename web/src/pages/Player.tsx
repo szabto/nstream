@@ -34,6 +34,8 @@ export function Player() {
   const hlsRef = useRef<Hls | null>(null)
   const sessionRef = useRef<SessionInfo | null>(null)
   const feederRef = useRef<SubtitleFeeder | null>(null)
+  const textTrackRef = useRef<TextTrack | null>(null)
+  const startEpoch = useRef(0)
 
   const [session, setSession] = useState<SessionInfo | null>(null)
   const [status, setStatus] = useState<PlaybackStatus | null>(null)
@@ -75,16 +77,23 @@ export function Player() {
   }, [])
 
   const start = useCallback(async (opts: StartOpts) => {
+    // StrictMode (and rapid quality/audio/subtitle switches) can fire start() more than once
+    // concurrently. Tag each call with an epoch so a stale response — resolving after a newer
+    // start has already superseded it — is discarded instead of clobbering state. The server
+    // serializes starts and ends the superseded session itself, so there's nothing to clean up here.
+    const epoch = ++startEpoch.current
     setError(null)
     setBuffering(true)
     setBufferingSince(Date.now())
     try {
       const s = await api.startSession({ tmdbId, ...opts })
+      if (epoch !== startEpoch.current) return
       sessionRef.current = s
       setSession(s)
       setSubtitleId((cur) => s.burnedSubtitleId ?? (cur && s.subtitles.some((t) => t.id === cur && t.kind === 'text') ? cur : null))
       attach(s)
     } catch (e) {
+      if (epoch !== startEpoch.current) return
       setError(e instanceof ApiError ? e.message : String(e))
     }
   }, [tmdbId, attach])
@@ -139,9 +148,8 @@ export function Player() {
     feederRef.current = null
     const track = session?.subtitles.find((t) => t.id === subtitleId)
     if (!session || !track || track.kind !== 'text') return
-    const feeder = new SubtitleFeeder(videoRef.current!, `/stream/${session.sessionId}/subs/${track.id}.vtt`, {
-      label: track.title ?? track.lang ?? 'Subtitles', lang: track.lang ?? '', poll: !track.external,
-    })
+    if (!textTrackRef.current) textTrackRef.current = videoRef.current!.addTextTrack('subtitles', 'Subtitles', '')
+    const feeder = new SubtitleFeeder(textTrackRef.current, `/stream/${session.sessionId}/subs/${track.id}.vtt`, { poll: !track.external })
     feeder.start()
     feederRef.current = feeder
     return () => feeder.stop()
