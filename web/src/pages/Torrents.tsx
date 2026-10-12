@@ -63,6 +63,11 @@ function Downloads({ rows, onChanged }: { rows: DownloadRowPayload[]; onChanged:
             )}
             {d.state === 'complete' && <span>↑ {formatSpeed(d.uploadSpeed)} · {d.peers} peers</span>}
             {d.error && <span className="warn">{d.error}</span>}
+            {d.lastError && (
+              <span className="warn">
+                Retrying{d.retryAt ? ` at ${new Date(d.retryAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''} · {d.lastError}
+              </span>
+            )}
           </div>
           <div className="torrents__actions">
             {(d.state === 'active' || d.state === 'queued') && (

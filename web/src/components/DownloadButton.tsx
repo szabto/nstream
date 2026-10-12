@@ -50,7 +50,7 @@ export function DownloadButton({ tmdbId, torrentId, initial }: { tmdbId: number;
     torrentId &&
     act(
       () => api.addDownload(tmdbId, torrentId),
-      (err) => (err instanceof ApiError && err.code === 'cache_full' ? err.message : 'Could not queue the download.'),
+      (err) => (err instanceof ApiError && ['cache_full', 'size_unknown', 'tmdb_mismatch'].includes(err.code) ? err.message : 'Could not queue the download.'),
     )
 
   if (!dl) {
@@ -81,8 +81,13 @@ export function DownloadButton({ tmdbId, torrentId, initial }: { tmdbId: number;
       {(dl.state === 'paused' || dl.state === 'error') && (
         <button className="btn" disabled={busy} onClick={() => void act(() => api.resumeDownload(dl.torrentId), () => 'Could not resume.')}>Resume</button>
       )}
-      <button className="btn" disabled={busy} onClick={remove} onBlur={() => setConfirm(false)} title="Removes the download and its files">
-        {confirm ? 'Delete files?' : 'Remove download'}
+      <button className="btn" disabled={busy}
+        title={dl.state === 'complete' ? 'Forget the download; the files stay and keep seeding' : 'Stop downloading; what is downloaded so far stays in the cache'}
+        onClick={() => void act(() => api.removeDownload(dl.torrentId, false), () => 'Could not remove the download.')}>
+        Remove from downloads (keep files)
+      </button>
+      <button className="btn" disabled={busy} onClick={remove} onBlur={() => setConfirm(false)} title="Removes the download and deletes its files">
+        {confirm ? 'Confirm: delete files?' : 'Delete download & files'}
       </button>
       {note && <span className="warn movie__download-note">{note}</span>}
     </>

@@ -39,6 +39,10 @@ export function registerDownloadRoutes(app: FastifyInstance, deps: DownloadsDeps
   app.post<{ Body: { tmdbId: number; torrentId: string } }>('/api/downloads', { schema: addSchema }, async (req, reply) => {
     const result = downloads.add({ tmdbId: req.body.tmdbId, torrentId: req.body.torrentId })
     if (result === 'exists') return reply.code(409).send({ error: 'exists', message: 'This release is already in the downloads.' })
+    if (result === 'tmdb_mismatch') return reply.code(400).send({ error: 'tmdb_mismatch', message: 'That release belongs to another movie.' })
+    if (result === 'size_unknown') {
+      return reply.code(409).send({ error: 'size_unknown', message: 'The size of this release is unknown, so it can’t be checked against the cache limit. Refresh the versions list and try again.' })
+    }
     return result
   })
 

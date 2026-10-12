@@ -21,14 +21,18 @@ const item = (over: Partial<DownloadInfo> = {}): DownloadInfo => ({
   uploadSpeed: 10,
   peers: 4,
   etaSec: 100,
+  lastError: null,
+  retryAt: null,
   ...over,
 })
 
 function setup() {
   const downloads = {
     list: vi.fn(() => [item()]),
-    add: vi.fn((req: { tmdbId: number; torrentId: string }): DownloadInfo | 'exists' => {
+    add: vi.fn((req: { tmdbId: number; torrentId: string }): DownloadInfo | 'exists' | 'tmdb_mismatch' | 'size_unknown' => {
       if (req.torrentId === 'dup') return 'exists'
+      if (req.torrentId === 'other') return 'tmdb_mismatch'
+      if (req.torrentId === 'nosize') return 'size_unknown'
       if (req.torrentId === 'big') throw new CacheFullError('This release needs 50.0 GB but only 10.0 GB of the cache is free.')
       if (req.torrentId === 'nope') throw new NotFoundError('Unknown release nope')
       return item({ torrentId: req.torrentId, state: 'queued' })
@@ -67,6 +71,10 @@ describe('downloads API', () => {
     expect(big.statusCode).toBe(507)
     expect(big.json()).toEqual({ error: 'cache_full', message: 'This release needs 50.0 GB but only 10.0 GB of the cache is free.' })
     expect((await app.inject({ method: 'POST', url: '/api/downloads', payload: { tmdbId: 603, torrentId: 'nope' } })).statusCode).toBe(404)
+    const other = await app.inject({ method: 'POST', url: '/api/downloads', payload: { tmdbId: 603, torrentId: 'other' } })
+    expect([other.statusCode, other.json().error]).toEqual([400, 'tmdb_mismatch'])
+    const nosize = await app.inject({ method: 'POST', url: '/api/downloads', payload: { tmdbId: 603, torrentId: 'nosize' } })
+    expect([nosize.statusCode, nosize.json().error]).toEqual([409, 'size_unknown'])
   })
 
   it('pause / resume', async () => {

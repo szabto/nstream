@@ -32,6 +32,9 @@ export interface DownloadInfo extends DownloadRow {
   peers: number
   /** Seconds left at the current speed; null when not downloading or stalled. */
   etaSec: number | null
+  /** A transient failure (nCore / network) being retried: its message and when the next try is (ms). */
+  lastError: string | null
+  retryAt: number | null
 }
 
 /** What a movie card / the movie page shows ("⬇ 45%", "Downloaded"). */
@@ -143,8 +146,8 @@ export interface DownloadQueueDeps {
   store: DownloadStore
   pool: TorrentPool
   cache: Pick<CacheIndex, 'all' | 'touch' | 'setSeeding'>
-  /** The release as last listed (name, size); null for an unknown torrent id. */
-  release: (torrentId: string) => Release | null
+  /** The release as last listed (its movie, name, size); null for an unknown torrent id. */
+  release: (torrentId: string) => { tmdbId: number; release: Release } | null
   /** The release's .torrent from nCore. */
   fetchTorrent: (torrentId: string) => Promise<Buffer>
   /**
@@ -154,13 +157,30 @@ export interface DownloadQueueDeps {
   releaseUserLocked: (torrentId: string, user: string) => Promise<void>
   /** Deletes a torrent's files (refused while someone watches it); also forgets its download. */
   removeFiles: (torrentId: string) => Promise<'removed' | 'active' | 'not_found'>
+  /** LRU-evicts plain cache entries down to the cache limit (never downloads / seeding / in use). */
+  evict: () => Promise<void>
   getSettings: () => { cacheLimitGb: number; maxActiveDownloads?: number }
   now?: () => number
   onError?: (msg: string, err: unknown) => void
 }
 
 const GB = 1024 ** 3
+/** How often tick() measures an open download's files (a dir walk) and enforces the cache limit. */
+export const DISK_REFRESH_MS = 30_000
+/** Transient failures retry after 30 s, doubling up to 10 min. */
+export const RETRY_BASE_MS = 30_000
+export const RETRY_MAX_MS = 10 * 60_000
 const gb = (n: number) => `${(Math.max(0, n) / GB).toFixed(1)} GB`
+
+/**
+ * A failure retrying can't fix: the release is gone (not in the listing / nCore says not found) or
+ * its torrent has no playable video. Anything else (nCore down, network, login, timeouts) is transient.
+ */
+export function isPermanentFailure(err: unknown): boolean {
+  if (err instanceof NotFoundError) return true
+  const msg = err instanceof Error ? err.message : String(err)
+  return /no playable video/i.test(msg)
+}
 
 /**
  * Full downloads with no viewer. An active download holds the torrent in the pool under
@@ -174,6 +194,11 @@ export class DownloadQueue {
   private readonly now: () => number
   /** Lock-held work in flight (whenIdle()). */
   private readonly inflight = new Set<Promise<void>>()
+  /** Active downloads waiting to retry after a transient failure (in memory: a restart retries at once). */
+  private readonly retries = new Map<string, { attempts: number; retryAt: number; lastError: string; running?: boolean }>()
+  /** When each open download's on-disk bytes were last measured. */
+  private readonly measuredAt = new Map<string, number>()
+  private ticking = false
 
   constructor(deps: DownloadQueueDeps) {
     this.deps = deps
@@ -185,12 +210,17 @@ export class DownloadQueue {
    * NotFoundError for an unknown release and CacheFullError when it can't fit next to what the
    * cache already keeps (downloads, seeding and playing torrents).
    */
-  add(req: { tmdbId: number; torrentId: string }): DownloadInfo | 'exists' {
+  add(req: { tmdbId: number; torrentId: string }): DownloadInfo | 'exists' | 'tmdb_mismatch' | 'size_unknown' {
     const { store } = this.deps
     if (store.get(req.torrentId)) return 'exists'
-    const release = this.deps.release(req.torrentId)
-    if (!release) throw new NotFoundError(`Unknown release ${req.torrentId}`)
-    const size = release.sizeBytes ?? 0
+    const found = this.deps.release(req.torrentId)
+    if (!found) throw new NotFoundError(`Unknown release ${req.torrentId}`)
+    // The badge / movie page key: must be the movie the release was listed under.
+    if (found.tmdbId !== req.tmdbId) return 'tmdb_mismatch'
+    const release = found.release
+    // Without a size the free-space check (and so the cache limit promise) means nothing.
+    const size = release.sizeBytes
+    if (!(typeof size === 'number' && size > 0)) return 'size_unknown'
     const free = this.freeBytes(req.torrentId)
     if (size > free) {
       throw new CacheFullError(
@@ -207,6 +237,7 @@ export class DownloadQueue {
     if (!row) return 'not_found'
     if (row.state !== 'active' && row.state !== 'queued') return 'invalid_state'
     this.deps.store.update(torrentId, { state: 'paused', progress: this.liveProgress(torrentId) ?? row.progress })
+    this.retries.delete(torrentId)
     this.pump()
     if (row.state === 'active') await this.sync(torrentId)
     return 'ok'
@@ -228,6 +259,7 @@ export class DownloadQueue {
    */
   async remove(torrentId: string, files: boolean): Promise<'removed' | 'not_found' | 'active'> {
     if (!this.deps.store.get(torrentId)) return 'not_found'
+    this.retries.delete(torrentId)
     if (files) {
       if ((await this.deps.removeFiles(torrentId)) === 'active') return 'active'
       this.deps.store.delete(torrentId) // a queued one never opened has no cache row
@@ -267,17 +299,52 @@ export class DownloadQueue {
     }
   }
 
-  /** Persists the progress of active downloads and completes finished ones (periodic). */
+  /**
+   * Periodic: persists the progress of active downloads, completes finished ones, retries transient
+   * failures that are due, and — every DISK_REFRESH_MS per open download — records its on-disk
+   * bytes and LRU-evicts plain cache down to the limit (a download admitted next to evictable
+   * cache must make that cache go as it grows). A tick still running (e.g. on a stuck torrent
+   * lock) makes the next one a no-op.
+   */
   async tick(): Promise<void> {
-    const { store, pool } = this.deps
-    for (const row of store.all()) {
-      if (row.state !== 'active') continue
-      const progress = this.liveProgress(row.torrentId)
-      if (progress === null) continue
-      store.update(row.torrentId, { progress })
-      if (progress >= 1) await pool.withLock(row.torrentId, () => this.completeLocked(row.torrentId))
+    if (this.ticking) return
+    this.ticking = true
+    try {
+      const { store, pool, cache } = this.deps
+      const now = this.now()
+      let measured = false
+      for (const row of store.all()) {
+        if (row.state !== 'active') continue
+        const id = row.torrentId
+        const retry = this.retries.get(id)
+        if (retry) {
+          if (now >= retry.retryAt && !retry.running) {
+            retry.running = true // one attempt at a time, however long nCore takes
+            void this.sync(id)
+          }
+          continue
+        }
+        const progress = this.liveProgress(id)
+        if (progress === null) continue
+        store.update(id, { progress })
+        if (progress >= 1) {
+          await pool.withLock(id, () => this.completeLocked(id))
+          continue
+        }
+        const last = this.measuredAt.get(id)
+        if (last === undefined || now - last >= DISK_REFRESH_MS) {
+          const t = pool.get(id)!.torrent
+          cache.touch(id, t.dir, await diskUsage(t.dir))
+          this.measuredAt.set(id, now)
+          measured = true
+        }
+      }
+      for (const id of this.measuredAt.keys()) if (store.get(id)?.state !== 'active') this.measuredAt.delete(id)
+      if (measured) await this.deps.evict()
+      this.pump()
+    } finally {
+      this.ticking = false
     }
-    this.pump()
   }
 
   /** Server start: reopens active downloads and fills free slots from the queue. Never throws. */
@@ -317,6 +384,7 @@ export class DownloadQueue {
     const s = e?.torrent.stats()
     const progress = r.state === 'active' ? (this.liveProgress(r.torrentId) ?? r.progress) : r.progress
     const downloadSpeed = s?.downloadSpeed ?? 0
+    const retry = r.state === 'active' ? this.retries.get(r.torrentId) : undefined
     return {
       ...r,
       progress,
@@ -324,12 +392,16 @@ export class DownloadQueue {
       uploadSpeed: s?.uploadSpeed ?? 0,
       peers: s?.peers ?? 0,
       etaSec: r.state === 'active' && downloadSpeed > 0 && progress < 1 ? ((1 - progress) * r.sizeBytes) / downloadSpeed : null,
+      lastError: retry?.lastError ?? null,
+      retryAt: retry?.retryAt ?? null,
     }
   }
 
   /**
    * Brings the pool in line with the stored state, under the torrent's lock (tracked for
-   * whenIdle()). A failure to open an active download turns it into `error`. Never rejects.
+   * whenIdle()). Opening an active download can fail: permanently (release gone, no video) → `error`
+   * and the next queued one starts; transiently (nCore / network) → it stays active, keeping its
+   * slot (nothing else is promoted for it), and tick() retries it with backoff. Never rejects.
    */
   reconcile(torrentId: string): Promise<void> {
     return this.sync(torrentId)
@@ -340,9 +412,17 @@ export class DownloadQueue {
       .withLock(torrentId, () => this.syncLocked(torrentId))
       .catch((err: unknown) => {
         const row = this.deps.store.get(torrentId)
+        const message = errText(err instanceof Error ? err.message : err)
         if (row?.state === 'active') {
-          this.deps.store.update(torrentId, { state: 'error', error: errText(err instanceof Error ? err.message : err) })
-          this.pump()
+          if (isPermanentFailure(err)) {
+            this.retries.delete(torrentId)
+            this.deps.store.update(torrentId, { state: 'error', error: message })
+            this.pump()
+          } else {
+            const attempts = (this.retries.get(torrentId)?.attempts ?? 0) + 1
+            const delay = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (attempts - 1))
+            this.retries.set(torrentId, { attempts, retryAt: this.now() + delay, lastError: message })
+          }
         }
         this.deps.onError?.(`download ${torrentId} failed`, err)
       })
@@ -360,18 +440,19 @@ export class DownloadQueue {
       return
     }
     pool.addUser(torrentId, user)
-    const open = pool.get(torrentId)
-    if (open) {
-      // Someone streams it from the memory window: it is reopened on disk when they leave.
-      if (open.torrent.mode === 'rolling' && !pool.hasReaders(torrentId)) await pool.reopen(torrentId, 'full')
-    } else {
-      try {
+    try {
+      const open = pool.get(torrentId)
+      if (open) {
+        // Someone streams it from the memory window: it is reopened on disk when they leave.
+        if (open.torrent.mode === 'rolling' && !pool.hasReaders(torrentId)) await pool.reopen(torrentId, 'full')
+      } else {
         await pool.open(torrentId, await this.deps.fetchTorrent(torrentId), 'full')
-      } catch (err) {
-        await this.deps.releaseUserLocked(torrentId, user)
-        throw err
       }
+    } catch (err) {
+      await this.deps.releaseUserLocked(torrentId, user)
+      throw err
     }
+    this.retries.delete(torrentId)
     const t = pool.get(torrentId)!.torrent
     this.deps.cache.touch(torrentId, t.dir, await diskUsage(t.dir), { name: row.name ?? undefined, tmdbId: row.tmdbId, sizeBytes: row.sizeBytes })
   }
