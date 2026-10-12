@@ -1,0 +1,68 @@
+import type { CardMovie, Row } from '../../src/api/browse.ts'
+import type { ReleasesPayload } from '../../src/api/movies.ts'
+import type { Availability } from '../../src/library/availability.ts'
+import type { Progress } from '../../src/library/progress.ts'
+import type { PlaybackStatus, SessionInfo, StartRequest } from '../../src/playback/manager.ts'
+import type { Settings } from '../../src/settings/settings.ts'
+import type { MovieDetails } from '../../src/tmdb/client.ts'
+
+export type { CardMovie, Row, ReleasesPayload, Progress, PlaybackStatus, SessionInfo, Settings, MovieDetails }
+export type { Release } from '../../src/ncore/types.ts'
+export type { ReleaseGroup } from '../../src/ncore/ranking.ts'
+export type { AudioTrack, SubtitleTrack } from '../../src/transcode/probe.ts'
+
+export interface MoviePage {
+  movie: MovieDetails
+  releases: ReleasesPayload
+  progress: Progress | null
+  availability: Availability | null
+}
+
+export class ApiError extends Error {
+  status: number
+  code: string
+  constructor(status: number, code: string, message: string) {
+    super(message)
+    this.status = status
+    this.code = code
+  }
+}
+
+const AUTH_CODES = new Set(['ncore_auth', 'tmdb_auth', 'not_configured'])
+
+async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method,
+    headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    const err = new ApiError(res.status, data.error ?? 'error', data.message ?? res.statusText)
+    if (AUTH_CODES.has(err.code)) window.dispatchEvent(new CustomEvent('auth-required'))
+    throw err
+  }
+  return data as T
+}
+
+export const api = {
+  status: () => request<{ configured: boolean; ncoreUser: string | null }>('GET', '/api/status'),
+  setup: (body: { ncoreUser: string; ncorePass: string; tmdbKey: string; lang: 'hu' | 'en' }) => request<{ ok: true }>('POST', '/api/setup', body),
+  settings: () => request<Settings>('GET', '/api/settings'),
+  saveSettings: (patch: Partial<Settings>) => request<Settings>('PUT', '/api/settings', patch),
+  logout: () => request<{ ok: true }>('POST', '/api/logout'),
+  clearCache: () => request<{ removed: string[] }>('POST', '/api/cache/clear'),
+  home: () => request<{ hero: CardMovie | null; rows: Row[] }>('GET', '/api/browse/home'),
+  search: (q: string) => request<{ results: CardMovie[]; recent: string[] }>('GET', `/api/search?q=${encodeURIComponent(q)}`),
+  recordSearch: (q: string) => request<{ ok: true }>('POST', '/api/search/history', { q }),
+  movie: (id: number) => request<MoviePage>('GET', `/api/movies/${id}`),
+  refreshReleases: (id: number) => request<ReleasesPayload>('GET', `/api/movies/${id}/releases`),
+  setWatched: (id: number, watched: boolean) => request<Progress>('POST', `/api/movies/${id}/watched`, { watched }),
+  startSession: (req: StartRequest) => request<SessionInfo>('POST', '/api/sessions', req),
+  sessionStatus: (id: string) => request<PlaybackStatus>('GET', `/api/sessions/${id}/status`),
+  reportProgress: (id: string, position: number, duration: number) =>
+    request<{ ok: true }>('POST', `/api/sessions/${id}/progress`, { position, duration }),
+  endSession: (id: string) => {
+    void fetch(`/api/sessions/${id}`, { method: 'DELETE', keepalive: true }).catch(() => {})
+  },
+}

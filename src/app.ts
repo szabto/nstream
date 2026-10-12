@@ -1,5 +1,7 @@
+import fs from 'node:fs'
 import Fastify from 'fastify'
 import type { FastifyInstance } from 'fastify'
+import fastifyStatic from '@fastify/static'
 import type { Config } from './config.ts'
 import { registerHealthRoutes } from './api/health.ts'
 import { registerSetupRoutes } from './api/setup.ts'
@@ -21,6 +23,15 @@ export interface AppDeps {
   playback: { manager: PlaybackManager }
 }
 
+export function registerStatic(app: FastifyInstance, dist: string): void {
+  app.register(fastifyStatic, { root: dist, wildcard: false })
+  app.setNotFoundHandler((req, reply) => {
+    const isApp = req.method === 'GET' && !/^\/(api|stream|internal)\//.test(req.url)
+    if (isApp) return reply.type('text/html').sendFile('index.html')
+    return reply.code(404).send({ error: 'not_found' })
+  })
+}
+
 export function buildApp(deps: AppDeps): FastifyInstance {
   const app = Fastify({ logger: { level: 'info' } })
 
@@ -40,5 +51,6 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   registerBrowseRoutes(app, deps.browse)
   registerMovieRoutes(app, deps.movies)
   registerSessionRoutes(app, deps.playback)
+  if (fs.existsSync(deps.config.webDist)) registerStatic(app, deps.config.webDist)
   return app
 }
