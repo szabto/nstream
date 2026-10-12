@@ -113,18 +113,34 @@ label { display: grid; gap: 6px; font-size: 14px; }
 /* Ambient backdrop layer — fixed behind the hero/rows (Home) or the hero/body (Movie). Two
    stacked layers crossfade (see components/Ambient.tsx); the scrim keeps rows/body text readable
    regardless of how bright the current backdrop is, fading to the solid page background toward
-   the bottom. */
-.ambient { position: fixed; inset: 0; z-index: 0; overflow: hidden; }
-/* Only the visible (front) layer runs the Ken Burns zoom — giving the hidden back layer the same
-   `animation` would double the TV's GPU work for a layer nobody can see. Scoping the animation to
-   `.is-front` also means it cleanly restarts from scale(1) every time a layer becomes front again
-   (gaining the class re-applies the animation from its first keyframe), rather than resuming
-   mid-cycle from wherever a paused animation left off. */
+   the bottom.
+   z-index: -1, not 0 — this is load-bearing. `.ambient` is portaled onto `document.body` (see
+   Ambient.tsx), landing in the SAME (root) stacking context as `<main>`. `<main>`'s page-enter
+   animation (below) gives it an active `transform`/`opacity` for its ~250–320ms duration, which
+   per spec makes `<main>` form its own stacking context for that whole window too — one with
+   z-index:auto, i.e. the *same* paint tier as an explicit `z-index: 0` sibling. Ties within a
+   tier break by DOM order, and the portalled `.ambient` node is appended to <body> *after*
+   `#root`, so at z-index 0 it would win that tie and paint over the whole page for as long as
+   the animation runs (visible in practice whenever data loads before the animation finishes).
+   A negative z-index sidesteps the tie entirely: step 2 in the stacking-order algorithm (negative
+   z-index) always paints below step 3+ (everything else — plain in-flow content, and any
+   z-index:auto/0/positive stacking context, animating or not), regardless of DOM order. It still
+   paints above the page's own solid background (`html, body { background: var(--bg) }`, step 1,
+   "below everything"), so there's no risk of it disappearing behind the page colour. */
+.ambient { position: fixed; inset: 0; z-index: -1; overflow: hidden; }
+/* Only the front (visible) layer's Ken Burns zoom actually runs — the back layer's is paused, not
+   removed, so: (a) a paused animation costs the TV no per-frame work (same GPU win as having no
+   animation at all), and (b) unlike removing `animation` outright, pausing freezes the layer's
+   `transform` at whatever scale it had reached instead of snapping back to scale(1) — so the
+   outgoing layer doesn't visibly jump mid-fade when it loses `.is-front` and starts fading out.
+   Resuming later (regaining `.is-front`) just continues the same cycle from where it paused. */
 .ambient__layer {
   position: absolute; inset: 0; background-size: cover; background-position: center top; opacity: 0;
   transition: opacity var(--motion-slow) ease-in-out;
+  animation: kenburns var(--motion-kenburns) ease-in-out infinite alternate;
+  animation-play-state: paused;
 }
-.ambient__layer.is-front { opacity: 1; animation: kenburns var(--motion-kenburns) ease-in-out infinite alternate; }
+.ambient__layer.is-front { opacity: 1; animation-play-state: running; }
 .ambient__scrim { position: absolute; inset: 0; background: linear-gradient(to bottom, rgba(10,10,10,.1) 0%, rgba(10,10,10,.55) 45%, var(--bg) 78%, var(--bg) 100%); }
 @keyframes kenburns { from { transform: scale(1); } to { transform: scale(1.06); } }
 
