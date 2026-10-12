@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router'
+import { Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router'
 import { api } from './api.ts'
 import { Nav } from './components/Nav.tsx'
 import { Home } from './pages/Home.tsx'
@@ -8,6 +8,11 @@ import { Player } from './pages/Player.tsx'
 import { Search } from './pages/Search.tsx'
 import { Settings } from './pages/Settings.tsx'
 import { Setup } from './pages/Setup.tsx'
+
+function MovieRoute() {
+  const { id } = useParams()
+  return <Movie key={id} />
+}
 
 export function App() {
   const navigate = useNavigate()
@@ -39,7 +44,7 @@ export function App() {
         <Route path="/settings" element={<Settings />} />
         <Route path="/" element={<Home />} />
         <Route path="/search" element={<Search />} />
-        <Route path="/movie/:id" element={<Movie />} />
+        <Route path="/movie/:id" element={<MovieRoute />} />
         <Route path="/watch/:id" element={<Player />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

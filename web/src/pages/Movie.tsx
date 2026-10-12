@@ -54,7 +54,7 @@ export function Movie() {
 
   const toggleWatched = async () => {
     const p = await api.setWatched(tmdbId, !(prog?.watched ?? false))
-    setPage({ ...page, progress: p })
+    setPage((cur) => (cur ? { ...cur, progress: p } : cur))
   }
 
   return (
