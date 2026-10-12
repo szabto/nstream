@@ -25,7 +25,15 @@ body.tv {
   --motion-kenburns: 26s;
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; background: var(--bg); color: var(--text); font-family: Inter, system-ui, -apple-system, sans-serif; }
+/* `background` lives on <html> only, not <body>. When BOTH set a (non-transparent) background,
+   <body>'s is never propagated to the canvas — it paints as <body>'s own ordinary, non-positioned
+   box background instead, which sits in a *higher* painting step than a negative z-index
+   descendant (see `.ambient`, z-index: -1, below), hiding it completely regardless of the
+   animation-timing issue that negative z-index was fixing. Leaving <body> transparent lets
+   <html>'s background serve as the canvas (painted first, below absolutely everything) while
+   <body>'s own box paints nothing of its own to cover `.ambient` with. */
+html { margin: 0; background: var(--bg); }
+body { margin: 0; background: transparent; color: var(--text); font-family: Inter, system-ui, -apple-system, sans-serif; }
 body { overflow-x: hidden; }
 a { color: inherit; text-decoration: none; }
 button { font: inherit; color: inherit; }
@@ -125,8 +133,9 @@ label { display: grid; gap: 6px; font-size: 14px; }
    A negative z-index sidesteps the tie entirely: step 2 in the stacking-order algorithm (negative
    z-index) always paints below step 3+ (everything else — plain in-flow content, and any
    z-index:auto/0/positive stacking context, animating or not), regardless of DOM order. It still
-   paints above the page's own solid background (`html, body { background: var(--bg) }`, step 1,
-   "below everything"), so there's no risk of it disappearing behind the page colour. */
+   paints above the page's own background — but only because that background lives on `<html>`
+   (the canvas, painted first/below everything) and not on `<body>` too; see the `html`/`body`
+   rule below for why that split matters. */
 .ambient { position: fixed; inset: 0; z-index: -1; overflow: hidden; }
 /* Only the front (visible) layer's Ken Burns zoom actually runs — the back layer's is paused, not
    removed, so: (a) a paused animation costs the TV no per-frame work (same GPU win as having no
