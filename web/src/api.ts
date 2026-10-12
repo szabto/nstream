@@ -1,3 +1,4 @@
+import { apiUrl } from './apiBase.ts'
 import type { CardMovie, Row } from '../../src/api/browse.ts'
 import type { ReleasesPayload } from '../../src/api/movies.ts'
 import type { TorrentsPayload } from '../../src/api/torrents.ts'
@@ -31,8 +32,8 @@ export class ApiError extends Error {
 
 const AUTH_CODES = new Set(['ncore_auth', 'tmdb_auth', 'not_configured'])
 
-async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
-  const res = await fetch(url, {
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(apiUrl(path), {
     method,
     headers: body === undefined ? undefined : { 'content-type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -64,7 +65,7 @@ export const api = {
   reportProgress: (id: string, position: number, duration: number) =>
     request<{ ok: true }>('POST', `/api/sessions/${id}/progress`, { position, duration }),
   endSession: (id: string) => {
-    void fetch(`/api/sessions/${id}`, { method: 'DELETE', keepalive: true }).catch(() => {})
+    void fetch(apiUrl(`/api/sessions/${id}`), { method: 'DELETE', keepalive: true }).catch(() => {})
   },
   torrents: () => request<TorrentsPayload>('GET', '/api/torrents'),
   deleteTorrent: (torrentId: string) => request<{ ok: true }>('DELETE', `/api/torrents/${encodeURIComponent(torrentId)}`),

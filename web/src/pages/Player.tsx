@@ -3,8 +3,11 @@ import { useNavigate, useParams, useSearchParams } from 'react-router'
 import Hls from 'hls.js'
 import { ApiError, api } from '../api.ts'
 import type { PlaybackStatus, ReleaseGroup, SessionInfo } from '../api.ts'
+import { apiUrl } from '../apiBase.ts'
 import { formatSpeed } from '../format.ts'
+import { keyAction } from '../nav/tvKeys.ts'
 import { Controls } from '../player/Controls.tsx'
+import type { Panel } from '../player/Controls.tsx'
 import { SubtitleFeeder } from '../player/subtitles.ts'
 
 const HLS_CONFIG = {
@@ -45,6 +48,7 @@ export function Player() {
   const [subtitleId, setSubtitleId] = useState<string | null>(null)
   const [releases, setReleases] = useState<ReleaseGroup[]>([])
   const [title, setTitle] = useState('')
+  const [panel, setPanel] = useState<Panel>(null)
   const [controlsVisible, setControlsVisible] = useState(true)
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -67,11 +71,11 @@ export function Player() {
         else if (data.response?.code === 404) setError('The playback session ended. Press Resume to continue.')
         else setError('Playback failed — the torrent may have no peers. Try another version.')
       })
-      hls.loadSource(s.playlistUrl)
+      hls.loadSource(apiUrl(s.playlistUrl))
       hls.attachMedia(video)
       hlsRef.current = hls
     } else {
-      video.src = s.playlistUrl
+      video.src = apiUrl(s.playlistUrl)
       video.addEventListener('loadedmetadata', () => { video.currentTime = s.startAt; void video.play().catch(() => {}) }, { once: true })
     }
   }, [])
@@ -149,7 +153,7 @@ export function Player() {
     const track = session?.subtitles.find((t) => t.id === subtitleId)
     if (!session || !track || track.kind !== 'text') return
     if (!textTrackRef.current) textTrackRef.current = videoRef.current!.addTextTrack('subtitles', 'Subtitles', '')
-    const feeder = new SubtitleFeeder(textTrackRef.current, `/stream/${session.sessionId}/subs/${track.id}.vtt`, { poll: !track.external })
+    const feeder = new SubtitleFeeder(textTrackRef.current, apiUrl(`/stream/${session.sessionId}/subs/${track.id}.vtt`), { poll: !track.external })
     feeder.start()
     feederRef.current = feeder
     return () => feeder.stop()
@@ -185,19 +189,45 @@ export function Player() {
 
   const back = () => navigate(`/movie/${tmdbId}`)
 
+  // Capture phase: must run before the app-level global Back handler (see App.tsx), which only
+  // navigates/exits when this handler did NOT call preventDefault — e.g. because it closed an
+  // open panel first, per the Back-key precedence rule.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const v = videoRef.current
-      if (!v || (e.target as HTMLElement).tagName === 'INPUT') return
-      if (e.key === ' ') { e.preventDefault(); if (v.paused) void v.play(); else v.pause() }
-      else if (e.key === 'ArrowLeft') v.currentTime = Math.max(0, v.currentTime - 10)
-      else if (e.key === 'ArrowRight') v.currentTime = v.currentTime + 10
+      if (!v) return
+      const action = keyAction(e)
+
+      if (action === 'back') {
+        if (panel) { setPanel(null); e.preventDefault(); return }
+        if (document.fullscreenElement) { void document.exitFullscreen(); e.preventDefault(); return }
+        return // let the app-level handler take it from here (history back, or exit on Tizen)
+      }
+
+      if ((e.target as HTMLElement).tagName === 'INPUT') return
+
+      if (action) {
+        e.preventDefault()
+        poke()
+        if (action === 'playpause') { if (v.paused) void v.play(); else v.pause() }
+        else if (action === 'play') void v.play()
+        else if (action === 'pause') v.pause()
+        else if (action === 'stop') back()
+        else if (action === 'ff') v.currentTime = v.currentTime + 10
+        else if (action === 'rew') v.currentTime = Math.max(0, v.currentTime - 10)
+        else if (action === 'red') setPanel((cur) => (cur === 'tracks' ? null : 'tracks'))
+        else if (action === 'green') setPanel((cur) => (cur === 'quality' ? null : 'quality'))
+        return
+      }
+
+      if (e.key === ' ') { e.preventDefault(); poke(); if (v.paused) void v.play(); else v.pause() }
+      else if (e.key === 'ArrowLeft') { poke(); v.currentTime = Math.max(0, v.currentTime - 10) }
+      else if (e.key === 'ArrowRight') { poke(); v.currentTime = v.currentTime + 10 }
       else if (e.key === 'f') toggleFullscreen()
       else if (e.key === 'm') v.muted = !v.muted
-      else if (e.key === 'Escape' && !document.fullscreenElement) back()
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
   })
 
   const poke = () => {
@@ -248,6 +278,8 @@ export function Player() {
           audioIndex={session.audioIndex}
           subtitles={session.subtitles}
           subtitleId={subtitleId}
+          panel={panel}
+          onPanelChange={setPanel}
           onBack={back}
           onFullscreen={toggleFullscreen}
           onQuality={onQuality}

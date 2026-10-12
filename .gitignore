@@ -2,6 +2,8 @@ node_modules/
 data/
 dist/
 web/dist/
+dist-tizen/
+*.wgt
 .env
 .superpowers/
 .DS_Store

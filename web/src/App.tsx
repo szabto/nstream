@@ -1,11 +1,15 @@
 import { useEffect, useState } from 'react'
 import { Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router'
 import { api } from './api.ts'
+import { getApiBase, isTizen } from './apiBase.ts'
 import { Nav } from './components/Nav.tsx'
+import { keyAction } from './nav/tvKeys.ts'
+import { useSpatialNav } from './nav/useSpatialNav.ts'
 import { Home } from './pages/Home.tsx'
 import { Movie } from './pages/Movie.tsx'
 import { Player } from './pages/Player.tsx'
 import { Search } from './pages/Search.tsx'
+import { ServerSetup } from './pages/ServerSetup.tsx'
 import { Settings } from './pages/Settings.tsx'
 import { Setup } from './pages/Setup.tsx'
 import { Torrents } from './pages/Torrents.tsx'
@@ -18,11 +22,15 @@ function MovieRoute() {
 export function App() {
   const navigate = useNavigate()
   const location = useLocation()
+  const [serverReady, setServerReady] = useState(() => !isTizen() || !!getApiBase())
   const [configured, setConfigured] = useState<boolean | null>(null)
 
+  useSpatialNav()
+
   useEffect(() => {
+    if (!serverReady) return
     api.status().then((s) => setConfigured(s.configured)).catch(() => setConfigured(false))
-  }, [])
+  }, [serverReady])
 
   useEffect(() => {
     const onAuth = () => {
@@ -33,6 +41,28 @@ export function App() {
     return () => window.removeEventListener('auth-required', onAuth)
   }, [navigate])
 
+  // Global remote Back: runs in the bubble phase, after Player's capture-phase handler has had
+  // a chance to consume the key itself (e.g. to close an open panel) via preventDefault.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || keyAction(e) !== 'back') return
+      e.preventDefault()
+      if (location.pathname === '/' && isTizen()) {
+        try {
+          ;(window as unknown as { tizen: { application: { getCurrentApplication: () => { exit: () => void } } } }).tizen
+            .application.getCurrentApplication().exit()
+        } catch {
+          /* not actually running on a Tizen TV — nothing to exit */
+        }
+        return
+      }
+      window.history.back()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [location])
+
+  if (!serverReady) return <ServerSetup onDone={() => setServerReady(true)} />
   if (configured === null) return <div className="splash" />
   if (!configured && location.pathname !== '/setup') return <Navigate to="/setup" replace />
 
@@ -42,6 +72,7 @@ export function App() {
       {!inPlayer && location.pathname !== '/setup' && <Nav />}
       <Routes>
         <Route path="/setup" element={<Setup onDone={() => { setConfigured(true); navigate('/') }} />} />
+        <Route path="/server-setup" element={<ServerSetup onDone={() => navigate('/settings')} />} />
         <Route path="/settings" element={<Settings />} />
         <Route path="/torrents" element={<Torrents />} />
         <Route path="/" element={<Home />} />

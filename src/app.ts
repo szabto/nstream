@@ -26,17 +26,59 @@ export interface AppDeps {
   torrents: TorrentsDeps
 }
 
+// A Tizen TV loads these assets from file://, but the browser build is still served by this
+// server, so the Mac process may keep running across a `npm run build` that changes asset
+// filenames (content-hashed). `wildcard: true` (the @fastify/static default) checks the
+// filesystem on every request instead of snapshotting it at registration time, so a rebuilt
+// asset is found immediately and a now-missing one correctly calls reply.callNotFound()
+// instead of silently matching a stale pre-registered route.
 export function registerStatic(app: FastifyInstance, dist: string): void {
-  app.register(fastifyStatic, { root: dist, wildcard: false })
+  app.register(fastifyStatic, { root: dist, wildcard: true })
   app.setNotFoundHandler((req, reply) => {
-    const isApp = req.method === 'GET' && !/^\/(api|stream|internal)\//.test(req.url)
+    const url = req.url.split('?')[0]
+    const looksLikeAsset = url.startsWith('/assets/') || /\.[a-zA-Z0-9]+$/.test(url)
+    const isApp = req.method === 'GET' && !looksLikeAsset && !/^\/(api|stream|internal)\//.test(url)
     if (isApp) return reply.type('text/html').sendFile('index.html')
     return reply.code(404).send({ error: 'not_found' })
   })
 }
 
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'DELETE'])
+
+function extraAllowedOrigins(): string[] {
+  return (process.env.ALLOWED_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean)
+}
+
+// No CORS plugin here: on-device testing (Tizen 9.0 web runtime) showed the TV app's fetch
+// requests carry no Origin header at all and no preflight, so reflecting an origin
+// (`origin: true`, or allowlisting `file://`/`null`) would do nothing for the TV while opening
+// this local server's responses to any other page a browser happens to have open — `null` in
+// particular is also the Origin of a sandboxed iframe on literally any website. The actual
+// defence is this server-side check for state-changing requests: same-origin (Origin matches
+// the request's own Host — browsers attach Origin even to same-origin requests) or no Origin
+// header at all (not a browser request) is allowed; anything else needs an explicit entry in
+// ALLOWED_ORIGINS. GET requests are unaffected (nothing here relies on hiding read responses),
+// and `/internal/*` is loopback-IP-gated separately (see registerSessionRoutes).
+export function isAllowedOrigin(origin: string | undefined, host: string | undefined): boolean {
+  if (!origin) return true
+  if (host && origin === `http://${host}`) return true
+  return extraAllowedOrigins().includes(origin)
+}
+
+export function registerOriginGuard(app: FastifyInstance): void {
+  app.addHook('onRequest', async (req, reply) => {
+    const origin = req.headers.origin
+    if (!origin || !MUTATING_METHODS.has(req.method) || !req.url.startsWith('/api/')) return
+    if (!isAllowedOrigin(origin, req.headers.host)) {
+      reply.code(403).send({ error: 'forbidden_origin' })
+    }
+  })
+}
+
 export function buildApp(deps: AppDeps): FastifyInstance {
   const app = Fastify({ logger: { level: 'info' } })
+
+  registerOriginGuard(app)
 
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof NcoreAuthError) return reply.code(401).send({ error: 'ncore_auth', message: err.message })

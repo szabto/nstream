@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import type { AudioTrack, ReleaseGroup, SubtitleTrack } from '../api.ts'
 import { formatClock } from '../format.ts'
 import { releaseChips } from '../releaseLabel.ts'
 import { audioLabel, subtitleLabel } from './labels.ts'
+
+export type Panel = null | 'tracks' | 'quality'
 
 interface Props {
   videoRef: RefObject<HTMLVideoElement | null>
@@ -16,6 +18,8 @@ interface Props {
   audioIndex: number | null
   subtitles: SubtitleTrack[]
   subtitleId: string | null
+  panel: Panel
+  onPanelChange: (panel: Panel) => void
   onBack: () => void
   onFullscreen: () => void
   onQuality: (torrentId: string) => void
@@ -29,7 +33,15 @@ export function Controls(p: Props) {
   const [paused, setPaused] = useState(true)
   const [muted, setMuted] = useState(false)
   const [volume, setVolume] = useState(1)
-  const [panel, setPanel] = useState<null | 'tracks' | 'quality'>(null)
+  const { panel, onPanelChange: setPanel } = p
+  const panelRef = useRef<HTMLDivElement>(null)
+
+  // TV remote: give the panel's first item focus as soon as it opens, so the D-pad can
+  // navigate it immediately instead of leaving focus on the toggle button that opened it.
+  useEffect(() => {
+    if (!panel) return
+    panelRef.current?.querySelector<HTMLElement>('button, [data-focusable]')?.focus()
+  }, [panel])
 
   useEffect(() => {
     const v = p.videoRef.current
@@ -81,7 +93,7 @@ export function Controls(p: Props) {
       </div>
 
       {panel === 'tracks' && (
-        <div className="panel panel--tracks">
+        <div className="panel panel--tracks" ref={panelRef}>
           <div>
             <h3>Audio</h3>
             {p.audio.map((t) => (
@@ -99,7 +111,7 @@ export function Controls(p: Props) {
       )}
 
       {panel === 'quality' && (
-        <div className="panel panel--quality">
+        <div className="panel panel--quality" ref={panelRef}>
           {p.releases.map((g) => (
             <div key={g.resolution}>
               <h3>{g.resolution}</h3>

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { ApiError, api } from '../api.ts'
 import type { Settings as S } from '../api.ts'
+import { getApiBase, isTizen } from '../apiBase.ts'
 
 export function Settings() {
   const navigate = useNavigate()
@@ -26,6 +27,13 @@ export function Settings() {
   return (
     <main className="page settings">
       <h1>Settings</h1>
+      {isTizen() && (
+        <section>
+          <h2>Server</h2>
+          <p className="muted">Current address: {getApiBase() || '(not set)'}</p>
+          <button className="btn" onClick={() => navigate('/server-setup')}>Server address</button>
+        </section>
+      )}
       <section>
         <h2>Account</h2>
         <p>nCore: <strong>{s.ncoreUser}</strong></p>
