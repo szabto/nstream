@@ -1,15 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
-import type { RefObject } from 'react'
-import type { AudioTrack, ReleaseGroup, SubtitleTrack } from '../api.ts'
+import type { AudioTrack, ReleaseGroup, SessionInfo, SubtitleTrack } from '../api.ts'
 import { formatClock } from '../format.ts'
 import { releaseChips } from '../releaseLabel.ts'
-import { audioLabel, subtitleLabel } from './labels.ts'
+import { audioLabel, modeLabel, subtitleLabel } from './labels.ts'
+import type { MediaControl } from './media.ts'
 
 export type Panel = null | 'tracks' | 'quality'
 
 interface Props {
-  videoRef: RefObject<HTMLVideoElement | null>
+  media: MediaControl | null
   duration: number
+  mode: SessionInfo['mode']
+  modeReason: string
+  audioMode: SessionInfo['audioMode']
+  /** The user forced a transcode for this release (sticky until they undo it or switch release). */
+  forced: boolean
+  onForceTranscode: (on: boolean) => void
   title: string
   visible: boolean
   releases: ReleaseGroup[]
@@ -56,25 +62,21 @@ export function Controls(p: Props) {
     }
   }, [panel])
 
+  const { media } = p
   useEffect(() => {
-    const v = p.videoRef.current
-    if (!v) return
+    if (!media) return
     const sync = () => {
-      setTime(v.currentTime)
-      setPaused(v.paused)
-      setMuted(v.muted)
-      setVolume(v.volume)
-      for (let i = 0; i < v.buffered.length; i++) {
-        if (v.buffered.start(i) <= v.currentTime + 0.5 && v.buffered.end(i) >= v.currentTime) setBuffered(v.buffered.end(i))
-      }
+      setTime(media.time())
+      setPaused(media.paused())
+      setMuted(media.muted())
+      setVolume(media.volume())
+      setBuffered(media.buffered())
     }
-    const events = ['timeupdate', 'play', 'pause', 'volumechange', 'progress', 'seeking'] as const
-    events.forEach((e) => v.addEventListener(e, sync))
-    return () => events.forEach((e) => v.removeEventListener(e, sync))
-  }, [p.videoRef])
+    sync()
+    return media.subscribe(sync)
+  }, [media])
 
-  const v = () => p.videoRef.current!
-  const seek = (t: number) => { v().currentTime = Math.max(0, Math.min(p.duration - 1, t)) }
+  const seek = (t: number) => { media?.seek(Math.max(0, Math.min(p.duration - 1, t))) }
   const pct = (x: number) => `${p.duration ? (x / p.duration) * 100 : 0}%`
 
   return (
@@ -82,6 +84,7 @@ export function Controls(p: Props) {
       <div className="controls__top">
         <button className="icon-btn" onClick={p.onBack} aria-label="Back">←</button>
         <span className="controls__title">{p.title}</span>
+        <span className={`mode-badge mode-badge--${p.mode}`} title={p.modeReason}>{modeLabel(p.mode, p.audioMode)}</span>
       </div>
 
       <div className="controls__bottom">
@@ -91,12 +94,16 @@ export function Controls(p: Props) {
           <input type="range" min={0} max={p.duration} step={1} value={time} data-seek aria-label="Seek" onChange={(e) => seek(Number(e.target.value))} />
         </div>
         <div className="controls__row">
-          <button className="icon-btn" data-play-pause onClick={() => (paused ? v().play() : v().pause())} aria-label={paused ? 'Play' : 'Pause'}>{paused ? '▶' : '❚❚'}</button>
+          <button className="icon-btn" data-play-pause onClick={() => (paused ? media?.play() : media?.pause())} aria-label={paused ? 'Play' : 'Pause'}>{paused ? '▶' : '❚❚'}</button>
           <button className="icon-btn" onClick={() => seek(time - 10)} aria-label="Back 10 seconds">↺10</button>
           <button className="icon-btn" onClick={() => seek(time + 10)} aria-label="Forward 10 seconds">10↻</button>
-          <button className="icon-btn" onClick={() => { v().muted = !muted }} aria-label="Mute">{muted || volume === 0 ? '🔇' : '🔊'}</button>
-          <input className="volume" type="range" min={0} max={1} step={0.05} value={muted ? 0 : volume} aria-label="Volume"
-            onChange={(e) => { v().volume = Number(e.target.value); v().muted = false }} />
+          {media?.canVolume !== false && (
+            <>
+              <button className="icon-btn" onClick={() => media?.setMuted(!muted)} aria-label="Mute">{muted || volume === 0 ? '🔇' : '🔊'}</button>
+              <input className="volume" type="range" min={0} max={1} step={0.05} value={muted ? 0 : volume} aria-label="Volume"
+                onChange={(e) => { media?.setVolume(Number(e.target.value)); media?.setMuted(false) }} />
+            </>
+          )}
           <span className="controls__time">{formatClock(time)} / {formatClock(p.duration)}</span>
           <span className="controls__spacer" />
           <button className="icon-btn" data-panel-toggle="quality"
@@ -127,6 +134,15 @@ export function Controls(p: Props) {
 
       {panel === 'quality' && (
         <div className="panel panel--quality" ref={panelRef}>
+          <div>
+            <h3>Playback</h3>
+            <p className="panel__note">{modeLabel(p.mode, p.audioMode)} · {p.modeReason}</p>
+            {p.forced ? (
+              <button className="panel__item" onClick={() => { setPanel(null); p.onForceTranscode(false) }}>Back to original quality</button>
+            ) : p.mode !== 'transcode' && (
+              <button className="panel__item" onClick={() => { setPanel(null); p.onForceTranscode(true) }}>Force transcode</button>
+            )}
+          </div>
           {p.releases.map((g) => (
             <div key={g.resolution}>
               <h3>{g.resolution}</h3>

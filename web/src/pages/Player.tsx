@@ -8,8 +8,14 @@ import { formatSpeed } from '../format.ts'
 import { keyAction } from '../nav/tvKeys.ts'
 import { Controls } from '../player/Controls.tsx'
 import type { Panel } from '../player/Controls.tsx'
+import { AvPlayError, createAvPlayer, getAvPlay } from '../player/avplay.ts'
+import type { AvPlayer, AvTrack } from '../player/avplay.ts'
+import { detectCaps } from '../player/caps.ts'
 import { playerArrowAction, playerBackAction, shouldBlurOnHide } from '../player/keys.ts'
-import { SubtitleFeeder } from '../player/subtitles.ts'
+import { avMedia, videoMedia } from '../player/media.ts'
+import type { MediaControl } from '../player/media.ts'
+import { avAudioIndex, avTextIndex } from '../player/nativeTracks.ts'
+import { CueList, SubtitleFeeder } from '../player/subtitles.ts'
 
 const HLS_CONFIG = {
   maxBufferLength: 60,
@@ -26,6 +32,21 @@ const HLS_CONFIG = {
 
 type StartOpts = { torrentId: string; audioIndex?: number | null; subtitleId?: string | null; startAt?: number }
 
+/** What AVPlay is actually playing once open() succeeded (null while opening / on hls.js). */
+interface NativePlayback {
+  /** The original file (track switches happen inside AVPlay) vs. an HLS playlist. */
+  direct: boolean
+  tracks: { audio: AvTrack[]; text: AvTrack[] }
+  /** Set when the original file failed and the session's HLS fallback is playing instead. */
+  fallbackReason: string | null
+}
+
+/** Samsung AVPlay is present only in the Tizen app build (webapis.js). */
+const HAS_AVPLAY = getAvPlay() !== null
+
+const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
+const isAborted = (e: unknown): boolean => e instanceof AvPlayError && e.aborted
+
 export function Player() {
   const tmdbId = Number(useParams().id)
   const [params] = useSearchParams()
@@ -40,6 +61,18 @@ export function Player() {
   const feederRef = useRef<SubtitleFeeder | null>(null)
   const textTrackRef = useRef<TextTrack | null>(null)
   const startEpoch = useRef(0)
+  // Samsung AVPlay (Tizen only): one wrapper for the page's lifetime over the global webapis.avplay.
+  const avObjRef = useRef<HTMLObjectElement>(null)
+  const avRef = useRef<AvPlayer | null>(null)
+  const avMediaRef = useRef<MediaControl | null>(null)
+  const videoMediaRef = useRef<MediaControl | null>(null)
+  const mediaRef = useRef<MediaControl | null>(null)
+  const cueListRef = useRef(new CueList())
+  // AVPlay delivers embedded-subtitle cues as events with a duration; only shown while one is selected.
+  const nativeSubRef = useRef(false)
+  const nativeSubTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // "Force transcode" sticks for this release until undone, so track switches / Resume keep it.
+  const forcedRef = useRef(false)
 
   const [session, setSession] = useState<SessionInfo | null>(null)
   const [status, setStatus] = useState<PlaybackStatus | null>(null)
@@ -50,6 +83,13 @@ export function Player() {
   const [releases, setReleases] = useState<ReleaseGroup[]>([])
   const [title, setTitle] = useState('')
   const [panel, setPanel] = useState<Panel>(null)
+  const [media, setMedia] = useState<MediaControl | null>(null)
+  const [engine, setEngine] = useState<'hls' | 'avplay'>('hls')
+  const [native, setNative] = useState<NativePlayback | null>(null)
+  const [audioIndex, setAudioIndex] = useState<number | null>(null)
+  const [forced, setForced] = useState(false)
+  const [subText, setSubText] = useState('')
+  const [notice, setNotice] = useState<string | null>(null)
   const [controlsVisible, setControlsVisible] = useState(true)
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   // Read by the hide-timer callback below, which fires asynchronously and must see whichever
@@ -58,15 +98,99 @@ export function Player() {
   panelRef.current = panel
 
   const report = useCallback(() => {
-    const v = videoRef.current
+    const t = mediaRef.current?.time() ?? 0
     const s = sessionRef.current
-    if (v && s && v.currentTime > 0) void api.reportProgress(s.sessionId, v.currentTime, s.duration).catch(() => {})
+    if (s && t > 0) void api.reportProgress(s.sessionId, t, s.duration).catch(() => {})
   }, [])
 
-  const attach = useCallback((s: SessionInfo) => {
+  const setActiveMedia = (m: MediaControl) => {
+    mediaRef.current = m
+    setMedia(m)
+  }
+
+  /** Lazily creates the AVPlay wrapper (and its media adapter) the first time it's needed. */
+  const avPlayer = (): AvPlayer => {
+    if (avRef.current) return avRef.current
+    const p = createAvPlayer(avObjRef.current)
+    p.onError((msg) => setError(msg))
+    p.onEnded(() => report())
+    p.onSubtitle((text, ms) => {
+      if (!nativeSubRef.current) return
+      if (nativeSubTimer.current) clearTimeout(nativeSubTimer.current)
+      setSubText(text ?? '')
+      if (text && ms > 0) nativeSubTimer.current = setTimeout(() => setSubText(''), ms)
+    })
+    avRef.current = p
+    avMediaRef.current = avMedia(p, { onError: (msg) => setError(msg) })
+    return p
+  }
+
+  /** Plays `s` through Samsung AVPlay: the original file in direct mode, else the HLS playlist. */
+  const attachNative = (s: SessionInfo, epoch: number) => {
+    const video = videoRef.current!
+    if (video.getAttribute('src')) { video.removeAttribute('src'); video.load() }
+    let p: AvPlayer
+    try {
+      p = avPlayer()
+    } catch (e) {
+      setError(errorText(e))
+      return
+    }
+    setEngine('avplay')
+    setNative(null)
+    setActiveMedia(avMediaRef.current!)
+    const hls = { startAt: s.startAt, timeOffset: s.hlsTimeOffset }
+    void (async () => {
+      let direct = s.mode === 'direct' && s.directUrl !== null
+      let fallbackReason: string | null = null
+      try {
+        if (direct) {
+          try {
+            await p.open(apiUrl(s.directUrl!), { startAt: s.startAt })
+          } catch (e) {
+            if (isAborted(e) || epoch !== startEpoch.current) return
+            // The TV refused the original file: the session's HLS playlist (remux/transcode) is the fallback.
+            direct = false
+            fallbackReason = `The TV could not play the original file (${errorText(e)}); playing a converted stream instead`
+            await p.open(apiUrl(s.playlistUrl), hls)
+          }
+        } else {
+          await p.open(apiUrl(s.playlistUrl), hls)
+        }
+        if (epoch !== startEpoch.current) return
+        const tracks = p.tracks()
+        if (direct && s.audioIndex !== null) {
+          // AVPlay starts on the file's default audio track; the server picked one by language.
+          const avIndex = avAudioIndex(s.audio, s.audioIndex, tracks.audio)
+          if (avIndex === null) setNotice('Could not match the audio tracks on the TV — playing the file\'s default track')
+          else {
+            try { p.selectAudio(avIndex) } catch (e) { setNotice(errorText(e)) }
+          }
+        }
+        setBuffering(false)
+        setBufferingSince(null)
+        setNative({ direct, tracks, fallbackReason })
+        if (fallbackReason) setNotice(fallbackReason)
+      } catch (e) {
+        if (isAborted(e) || epoch !== startEpoch.current) return
+        setError(errorText(e))
+      }
+    })()
+  }
+
+  const attach = (s: SessionInfo, epoch: number) => {
     const video = videoRef.current!
     hlsRef.current?.destroy()
     hlsRef.current = null
+    if (HAS_AVPLAY && (s.mode === 'direct' || s.mode === 'remux')) {
+      attachNative(s, epoch)
+      return
+    }
+    avRef.current?.close()
+    setEngine('hls')
+    setNative(null)
+    if (!videoMediaRef.current) videoMediaRef.current = videoMedia(video)
+    setActiveMedia(videoMediaRef.current)
     if (Hls.isSupported()) {
       const hls = new Hls({ ...HLS_CONFIG, startPosition: s.startAt })
       hls.on(Hls.Events.MANIFEST_PARSED, () => void video.play().catch(() => {}))
@@ -83,7 +207,10 @@ export function Player() {
       video.src = apiUrl(s.playlistUrl)
       video.addEventListener('loadedmetadata', () => { video.currentTime = s.startAt; void video.play().catch(() => {}) }, { once: true })
     }
-  }, [])
+  }
+  // attach() only touches refs and state setters; the latest closure is always fine to call.
+  const attachRef = useRef(attach)
+  attachRef.current = attach
 
   const start = useCallback(async (opts: StartOpts) => {
     // StrictMode (and rapid quality/audio/subtitle switches) can fire start() more than once
@@ -95,21 +222,24 @@ export function Player() {
     setBuffering(true)
     setBufferingSince(Date.now())
     try {
-      const s = await api.startSession({ tmdbId, ...opts })
+      const s = await api.startSession({ tmdbId, ...opts, caps: detectCaps(), forceTranscode: forcedRef.current })
       if (epoch !== startEpoch.current) return
       sessionRef.current = s
       setSession(s)
+      setAudioIndex(s.audioIndex)
       setSubtitleId((cur) => s.burnedSubtitleId ?? (cur && s.subtitles.some((t) => t.id === cur && t.kind === 'text') ? cur : null))
-      attach(s)
+      attachRef.current(s, epoch)
     } catch (e) {
       if (epoch !== startEpoch.current) return
       setError(e instanceof ApiError ? e.message : String(e))
     }
-  }, [tmdbId, attach])
+  }, [tmdbId])
 
   // (Re)start whenever the release or explicit start time in the URL changes.
   useEffect(() => {
     report()
+    forcedRef.current = false
+    setForced(false)
     void start({ torrentId: torrentParam, startAt: tParam !== null ? Number(tParam) : undefined })
   }, [torrentParam, tParam, start, report])
 
@@ -122,25 +252,50 @@ export function Player() {
     report()
     hlsRef.current?.destroy()
     feederRef.current?.stop()
+    // AVPlay keeps decoding onto its video plane after the page moves on unless it is closed.
+    avRef.current?.close()
     if (sessionRef.current) api.endSession(sessionRef.current.sessionId)
   }, [report])
 
-  // Progress every 10 s + on pause; buffering state from media events.
+  // Progress every 10 s + on pause/end; buffering state from media events.
   useEffect(() => {
-    const v = videoRef.current!
-    const onWaiting = () => { setBuffering(true); setBufferingSince(Date.now()) }
-    const onPlaying = () => { setBuffering(false); setBufferingSince(null) }
-    v.addEventListener('waiting', onWaiting)
-    v.addEventListener('playing', onPlaying)
-    v.addEventListener('pause', report)
-    const t = setInterval(() => { if (!v.paused) report() }, 10_000)
+    if (!media) return
+    const off = media.subscribe((ev) => {
+      if (ev === 'waiting') { setBuffering(true); setBufferingSince(Date.now()) }
+      else if (ev === 'playing') { setBuffering(false); setBufferingSince(null) }
+      else if (ev === 'pause' || ev === 'ended') report()
+    })
+    const t = setInterval(() => { if (!media.paused()) report() }, 10_000)
     return () => {
-      v.removeEventListener('waiting', onWaiting)
-      v.removeEventListener('playing', onPlaying)
-      v.removeEventListener('pause', report)
+      off()
       clearInterval(t)
     }
-  }, [report])
+  }, [media, report])
+
+  // AVPlay draws below the web page: make the page transparent while it's the active engine.
+  useEffect(() => {
+    if (engine !== 'avplay') return
+    const root = document.documentElement
+    root.classList.add('avplay-active')
+    // Samsung: suspend the native player while the app is hidden (Home / source switch), restore after.
+    const onVisibility = () => {
+      const p = avRef.current
+      if (!p) return
+      if (document.hidden) { report(); p.suspend() } else p.restore()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      root.classList.remove('avplay-active')
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [engine, report])
+
+  // Transient, non-fatal messages (e.g. a native track switch that wasn't possible).
+  useEffect(() => {
+    if (!notice) return
+    const t = setTimeout(() => setNotice(null), 8000)
+    return () => clearTimeout(t)
+  }, [notice])
 
   // Status polling (also keeps the server session alive while the page is open).
   useEffect(() => {
@@ -156,18 +311,77 @@ export function Player() {
     feederRef.current?.stop()
     feederRef.current = null
     const track = session?.subtitles.find((t) => t.id === subtitleId)
+    if (engine === 'avplay') {
+      const p = avRef.current
+      // Wait for AVPlay to finish opening: whether it plays the file or a playlist decides the route.
+      if (!session || !p || !native) return
+      const silenceNative = () => { if (native.direct) { try { p.selectText(null) } catch { /* best effort */ } } }
+      if (!track || track.kind !== 'text') { silenceNative(); return }
+      if (native.direct && !track.external) {
+        // Embedded text track inside the original file: AVPlay decodes it and emits cue events.
+        const idx = avTextIndex(session.subtitles, track.id, native.tracks.text)
+        if (idx === null) { setNotice('This subtitle cannot be shown with the original file — try Force transcode in Quality'); return }
+        try {
+          p.selectText(idx)
+        } catch (e) {
+          setNotice(errorText(e))
+          return
+        }
+        nativeSubRef.current = true
+        return () => {
+          nativeSubRef.current = false
+          if (nativeSubTimer.current) clearTimeout(nativeSubTimer.current)
+          setSubText('')
+          silenceNative()
+        }
+      }
+      // External .srt/.vtt, or the remux playlist's WebVTT side output: a DOM overlay timed by AVPlay's clock.
+      silenceNative()
+      const list = cueListRef.current
+      const feeder = new SubtitleFeeder(list, apiUrl(`/stream/${session.sessionId}/subs/${track.id}.vtt`), { poll: !track.external }, (c) => c)
+      feeder.start()
+      feederRef.current = feeder
+      const tick = setInterval(() => setSubText(list.textAt(mediaRef.current?.time() ?? 0)), 200)
+      return () => {
+        feeder.stop()
+        clearInterval(tick)
+        setSubText('')
+      }
+    }
     if (!session || !track || track.kind !== 'text') return
     if (!textTrackRef.current) textTrackRef.current = videoRef.current!.addTextTrack('subtitles', 'Subtitles', '')
     const feeder = new SubtitleFeeder(textTrackRef.current, apiUrl(`/stream/${session.sessionId}/subs/${track.id}.vtt`), { poll: !track.external })
     feeder.start()
     feederRef.current = feeder
     return () => feeder.stop()
-  }, [session, subtitleId])
+  }, [session, subtitleId, engine, native])
 
-  const now = () => videoRef.current?.currentTime ?? 0
+  const now = () => mediaRef.current?.time() ?? 0
 
-  const onAudio = (audioIndex: number) => {
-    if (!session || audioIndex === session.audioIndex) return
+  const onAudio = (index: number) => {
+    if (!session || index === audioIndex) return
+    // Original file on AVPlay: switch inside the player when the TV decodes that track's codec.
+    const track = session.audio.find((t) => t.index === index)
+    const p = avRef.current
+    if (engine === 'avplay' && native?.direct && p && track && detectCaps().audio.includes(track.codec)) {
+      const avIndex = avAudioIndex(session.audio, index, native.tracks.audio)
+      if (avIndex !== null) {
+        try {
+          p.selectAudio(avIndex)
+          setAudioIndex(index)
+          return
+        } catch {
+          /* fall back to a server restart below */
+        }
+      }
+    }
+    void start({ torrentId: session.torrentId, audioIndex: index, subtitleId: session.burnedSubtitleId, startAt: now() })
+  }
+
+  const onForceTranscode = (on: boolean) => {
+    if (!session) return
+    forcedRef.current = on
+    setForced(on)
     void start({ torrentId: session.torrentId, audioIndex, subtitleId: session.burnedSubtitleId, startAt: now() })
   }
 
@@ -177,7 +391,7 @@ export function Player() {
     const needsBurn = track?.kind === 'image'
     if (needsBurn || session.burnedSubtitleId) {
       // switching to/from a burned-in track needs a new encode
-      void start({ torrentId: session.torrentId, audioIndex: session.audioIndex, subtitleId: needsBurn ? id : null, startAt: now() })
+      void start({ torrentId: session.torrentId, audioIndex, subtitleId: needsBurn ? id : null, startAt: now() })
     }
     setSubtitleId(id)
   }
@@ -238,8 +452,8 @@ export function Player() {
     // active use never trips the controls' auto-hide timer.
     poke()
 
-    const v = videoRef.current
-    if (!v) return
+    const m = mediaRef.current
+    if (!m) return
     const action = keyAction(e)
 
     if (action === 'back') {
@@ -258,8 +472,8 @@ export function Player() {
       const focusInControls = !!activeEl?.closest('.controls')
       const onSeekBar = !!activeEl?.hasAttribute('data-seek')
       const arrow = playerArrowAction(e.key, focusInControls, onSeekBar)
-      if (arrow === 'seek-back') { e.preventDefault(); e.stopPropagation(); v.currentTime = Math.max(0, v.currentTime - 10) }
-      else if (arrow === 'seek-fwd') { e.preventDefault(); e.stopPropagation(); v.currentTime = v.currentTime + 10 }
+      if (arrow === 'seek-back') { e.preventDefault(); e.stopPropagation(); m.seek(Math.max(0, m.time() - 10)) }
+      else if (arrow === 'seek-fwd') { e.preventDefault(); e.stopPropagation(); m.seek(m.time() + 10) }
       else if (arrow === 'show-controls') { e.preventDefault(); e.stopPropagation(); focusPlayPause() }
       else if (arrow === 'hide-controls') { e.preventDefault(); e.stopPropagation(); hideControls() }
       // arrow === null: leave the event alone entirely — either native input behaviour (Left/
@@ -271,20 +485,20 @@ export function Player() {
 
     if (action) {
       e.preventDefault()
-      if (action === 'playpause') { if (v.paused) void v.play(); else v.pause() }
-      else if (action === 'play') void v.play()
-      else if (action === 'pause') v.pause()
+      if (action === 'playpause') { if (m.paused()) m.play(); else m.pause() }
+      else if (action === 'play') m.play()
+      else if (action === 'pause') m.pause()
       else if (action === 'stop') back()
-      else if (action === 'ff') v.currentTime = v.currentTime + 10
-      else if (action === 'rew') v.currentTime = Math.max(0, v.currentTime - 10)
+      else if (action === 'ff') m.seek(m.time() + 10)
+      else if (action === 'rew') m.seek(Math.max(0, m.time() - 10))
       else if (action === 'red') setPanel((cur) => (cur === 'tracks' ? null : 'tracks'))
       else if (action === 'green') setPanel((cur) => (cur === 'quality' ? null : 'quality'))
       return
     }
 
-    if (e.key === ' ') { e.preventDefault(); if (v.paused) void v.play(); else v.pause() }
+    if (e.key === ' ') { e.preventDefault(); if (m.paused()) m.play(); else m.pause() }
     else if (e.key === 'f') toggleFullscreen()
-    else if (e.key === 'm') v.muted = !v.muted
+    else if (e.key === 'm' && m.canVolume) m.setMuted(!m.muted())
   }
 
   useEffect(() => {
@@ -296,9 +510,12 @@ export function Player() {
   const stalledNoPeers = buffering && bufferingSince !== null && Date.now() - bufferingSince > 30_000 && (status?.peers ?? 0) === 0
 
   return (
-    <div className={`player ${controlsVisible ? '' : 'player--idle'}`} ref={shellRef} onMouseMove={poke}
-      onClick={() => { const v = videoRef.current; if (v) { if (v.paused) void v.play(); else v.pause() } }}>
+    <div className={`player ${controlsVisible ? '' : 'player--idle'} ${engine === 'avplay' ? 'player--avplay' : ''}`} ref={shellRef} onMouseMove={poke}
+      onClick={() => { const m = mediaRef.current; if (m) { if (m.paused()) m.play(); else m.pause() } }}>
+      {HAS_AVPLAY && <object id="av-player" type="application/avplayer" className="player__av" ref={avObjRef} />}
       <video ref={videoRef} className="player__video" playsInline />
+      {subText && <div className="player__subs"><span>{subText}</span></div>}
+      {notice && !error && <div className="player__notice">{notice}</div>}
 
       {buffering && !error && (
         <div className="player__buffer">
@@ -317,7 +534,7 @@ export function Player() {
         <div className="player__error" onClick={(e) => e.stopPropagation()}>
           <p>{error}</p>
           <div className="hero__actions">
-            {session && <button className="btn btn--primary" onClick={() => void start({ torrentId: session.torrentId, audioIndex: session.audioIndex, subtitleId: session.burnedSubtitleId, startAt: now() })}>Resume</button>}
+            {session && <button className="btn btn--primary" onClick={() => void start({ torrentId: session.torrentId, audioIndex, subtitleId: session.burnedSubtitleId, startAt: now() })}>Resume</button>}
             <button className="btn" onClick={back}>Choose another version</button>
           </div>
         </div>
@@ -325,14 +542,19 @@ export function Player() {
 
       {session && (
         <Controls
-          videoRef={videoRef}
+          media={media}
           duration={session.duration}
+          mode={native?.fallbackReason ? (session.hlsTimeOffset > 0 ? 'remux' : 'transcode') : session.mode}
+          modeReason={native?.fallbackReason ?? session.modeReason}
+          audioMode={session.audioMode}
+          forced={forced}
+          onForceTranscode={onForceTranscode}
           title={title}
           visible={controlsVisible}
           releases={releases}
           torrentId={session.torrentId}
           audio={session.audio}
-          audioIndex={session.audioIndex}
+          audioIndex={audioIndex}
           subtitles={session.subtitles}
           subtitleId={subtitleId}
           panel={panel}

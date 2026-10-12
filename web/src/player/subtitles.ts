@@ -14,10 +14,48 @@ export function newCues(seen: Set<string>, cues: Cue[]): Cue[] {
   return out
 }
 
+/** Where a feeder puts cues: a <video> TextTrack, or a CueList rendered as a DOM overlay. */
+export interface CueTarget<C = unknown> {
+  mode: string
+  readonly cues: ArrayLike<C> | null
+  addCue(cue: C): void
+  removeCue(cue: C): void
+}
+
+/**
+ * Cue store for players that render below the web page (Samsung AVPlay), where a TextTrack on a
+ * <video> element is never shown: the player polls textAt(currentTime) into an overlay <div>.
+ */
+export class CueList implements CueTarget<Cue> {
+  mode = 'disabled'
+  private list: Cue[] = []
+
+  get cues(): Cue[] {
+    return this.list
+  }
+
+  addCue(cue: Cue): void {
+    this.list.push(cue)
+  }
+
+  removeCue(cue: Cue): void {
+    this.list = this.list.filter((c) => c !== cue)
+  }
+
+  /** Text of all cues active at `t` (start inclusive, end exclusive), one per line. */
+  textAt(t: number): string {
+    if (this.mode !== 'showing') return ''
+    return this.list.filter((c) => c.start <= t && t < c.end).map((c) => c.text).join('\n')
+  }
+}
+
+const toVttCue = (c: Cue): unknown => new VTTCue(c.start, c.end, c.text)
+
 export class SubtitleFeeder {
-  private readonly track: TextTrack
+  private readonly track: CueTarget
   private readonly url: string
   private readonly opts: { poll: boolean }
+  private readonly makeCue: (c: Cue) => unknown
   private readonly seen = new Set<string>()
   private timer: ReturnType<typeof setInterval> | null = null
   private controller: AbortController | null = null
@@ -26,10 +64,12 @@ export class SubtitleFeeder {
   // (possibly unrelated) subtitle the track is showing by then.
   private stopped = false
 
-  constructor(track: TextTrack, url: string, opts: { poll: boolean }) {
+  /** `makeCue` turns a parsed cue into what `track` stores (VTTCue for a TextTrack). */
+  constructor(track: CueTarget, url: string, opts: { poll: boolean }, makeCue: (c: Cue) => unknown = toVttCue) {
     this.track = track
     this.url = url
     this.opts = opts
+    this.makeCue = makeCue
   }
 
   start(): void {
@@ -53,7 +93,7 @@ export class SubtitleFeeder {
     try {
       const text = await (await fetch(this.url, { signal: controller.signal })).text()
       if (this.stopped) return
-      for (const c of newCues(this.seen, parseVtt(text))) this.track.addCue(new VTTCue(c.start, c.end, c.text))
+      for (const c of newCues(this.seen, parseVtt(text))) this.track.addCue(this.makeCue(c))
     } catch {
       /* transient (or aborted by stop()) — next poll retries, or there is no next poll */
     }

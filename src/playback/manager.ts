@@ -13,7 +13,7 @@ import { BROWSER_DEFAULT_CAPS, choosePlayback } from '../transcode/modes.ts'
 import type { AudioMode, ClientCaps, PlaybackChoice, PlaybackMode } from '../transcode/modes.ts'
 import { probe as realProbe } from '../transcode/probe.ts'
 import type { AudioTrack, MediaInfo, SubtitleTrack } from '../transcode/probe.ts'
-import { planSegments } from '../transcode/remuxArgs.ts'
+import { planSegments, REMUX_TS_OFFSET } from '../transcode/remuxArgs.ts'
 import type { RemuxPlan } from '../transcode/remuxArgs.ts'
 import { pickAudio } from '../transcode/tracks.ts'
 import { diskUsage } from './cacheIndex.ts'
@@ -48,6 +48,12 @@ export interface SessionInfo {
   audioMode: AudioMode
   /** Original file over HTTP byte ranges; only in direct mode. */
   directUrl: string | null
+  /**
+   * Seconds the playlist's media timestamps run ahead of the movie timeline (remux segments carry
+   * a constant REMUX_TS_OFFSET; transcode segments none). hls.js hides it; a player that reports
+   * raw stream time (possibly AVPlay) subtracts it. Does not apply to `directUrl`.
+   */
+  hlsTimeOffset: number
 }
 
 export interface PlaybackStatus {
@@ -266,6 +272,7 @@ export class PlaybackManager {
       modeReason: choice.reason,
       audioMode: choice.audio,
       directUrl: choice.mode === 'direct' ? `/stream/${id}/file` : null,
+      hlsTimeOffset: hlsChoice.mode === 'remux' ? REMUX_TS_OFFSET : 0,
     }
   }
 

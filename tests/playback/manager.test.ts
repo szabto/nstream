@@ -326,7 +326,7 @@ describe('PlaybackManager', () => {
       readKeyframes.mockResolvedValue(every2s(6000))
       progress.save({ tmdbId: 603, position: 1303, duration: 6000 })
       const s = await mgr.start({ tmdbId: 603, torrentId: '42' })
-      expect(s).toMatchObject({ mode: 'remux', audioMode: 'aac', directUrl: null, playlistUrl: `/stream/${s.sessionId}/index.m3u8` })
+      expect(s).toMatchObject({ mode: 'remux', audioMode: 'aac', directUrl: null, playlistUrl: `/stream/${s.sessionId}/index.m3u8`, hlsTimeOffset: 2 })
       expect(s.modeReason).toMatch(/AAC/)
       expect(sessions[0].opts.kind).toBe('remux')
       expect(sessions[0].opts.remux!.audio).toBe('aac')
@@ -338,7 +338,7 @@ describe('PlaybackManager', () => {
     it('no keyframe index → transcode', async () => {
       const { mgr, sessions } = setup()
       const s = await mgr.start({ tmdbId: 1, torrentId: '42' })
-      expect(s).toMatchObject({ mode: 'transcode', audioMode: 'aac', directUrl: null })
+      expect(s).toMatchObject({ mode: 'transcode', audioMode: 'aac', directUrl: null, hlsTimeOffset: 0 })
       expect(s.modeReason).toMatch(/keyframe/i)
       expect(sessions[0].opts.kind).toBe('transcode')
     })
@@ -361,7 +361,8 @@ describe('PlaybackManager', () => {
       const { mgr, sessions, readKeyframes } = setup()
       readKeyframes.mockResolvedValue(every2s(6000))
       const s = await mgr.start({ tmdbId: 1, torrentId: '42', caps: TIZEN })
-      expect(s).toMatchObject({ mode: 'direct', audioMode: 'copy', directUrl: `/stream/${s.sessionId}/file` })
+      // The fallback playlist is a remux, so its timestamps carry the remux offset; the file has none.
+      expect(s).toMatchObject({ mode: 'direct', audioMode: 'copy', directUrl: `/stream/${s.sessionId}/file`, hlsTimeOffset: 2 })
       expect(sessions[0].opts.kind).toBe('remux')
       expect(sessions[0].hls.prewarm).not.toHaveBeenCalled()
       expect(mgr.directFile(s.sessionId).name).toBe('movie.mkv')
