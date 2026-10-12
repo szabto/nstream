@@ -7378,3 +7378,35 @@ Any failure: write a failing test reproducing it in the owning module, fix, re-r
 git add -A
 git commit -m "docs: README and acceptance checklist"
 ```
+
+---
+
+### Task 17: Torrent status page (added 2026-10-12 at the user's request; runs before Task 16)
+
+Option A agreed with the user: torrents still stop when playback ends (VIP, no hit-and-run). The page shows the one live torrent in detail plus the history of torrents kept in the disk cache with lifetime transfer totals.
+
+**Files:**
+- Modify: `src/db/index.ts` (migration 2), `src/types/webtorrent.d.ts`, `src/torrent/engine.ts`, `src/playback/cacheIndex.ts`, `src/playback/manager.ts`, `src/app.ts`, `src/main.ts`, `web/src/api.ts`, `web/src/App.tsx`, `web/src/components/Nav.tsx`, `web/src/styles.css`
+- Create: `src/api/torrents.ts`, `web/src/pages/Torrents.tsx`
+- Test: `tests/db/index.test.ts` (extend), `tests/torrent/engine.test.ts` (extend), `tests/playback/cacheIndex.test.ts` (extend), `tests/playback/manager.test.ts` (extend), `tests/api/torrents.test.ts`
+
+**Interfaces:**
+- DB migration 2 (append to `MIGRATIONS`, user_version becomes 2): `ALTER TABLE cache_entries ADD COLUMN` `name TEXT`, `tmdb_id INTEGER`, `size_bytes INTEGER NOT NULL DEFAULT 0`, `downloaded_bytes INTEGER NOT NULL DEFAULT 0`, `uploaded_bytes INTEGER NOT NULL DEFAULT 0`. Update the existing user_version assertion in `tests/db/index.test.ts` to 2 and assert the new columns exist.
+- `TorrentStats` gains `uploaded: number` (session bytes uploaded, WebTorrent `torrent.uploaded`), `downloadedSession: number` (`torrent.downloaded`, already exposed as `downloaded` — keep `downloaded`), `pieceMap: number[]` — exactly 100 buckets, each 0..1 = fraction of the video file's pieces in that bucket that are present (`torrent.bitfield.get(i)` over the file's piece range). Add `uploaded: number` and `bitfield: { get(i: number): boolean }` to `WTTorrent` in the d.ts. Engine test: after streaming a range from the local seeder, `pieceMap` has length 100, values within [0,1], and at least one bucket > 0; `uploaded` is a number.
+- `CacheEntry` gains `name: string | null`, `tmdbId: number | null`, `sizeBytes: number`, `downloadedBytes: number`, `uploadedBytes: number`. `CacheIndex.touch(torrentId, dir, bytes, meta?: { name?: string; tmdbId?: number; sizeBytes?: number })` keeps existing meta when omitted. New `CacheIndex.addTransfer(torrentId, downloaded: number, uploaded: number): void` (adds to lifetime totals). New `CacheIndex.remove(torrentId: string): Promise<boolean>` (rm dir + row; false if unknown).
+- `PlaybackManager`:
+  - on start, `cache.touch(torrentId, dir, 0, { name: release name from releases.find(), tmdbId, sizeBytes: torrent.video.length })`;
+  - on end, `cache.addTransfer(torrentId, stats.downloaded, stats.uploaded)` (session totals) before evicting;
+  - new `activeTorrent(): ActiveTorrent | null` with `{ sessionId, torrentId, tmdbId, name, sizeBytes, peers, downloadSpeed, uploadSpeed, progress, downloaded, uploaded, pieceMap, lifetimeDownloaded, lifetimeUploaded, ratio, encoding, paused, segmentsDone }` where lifetime = cache row totals + current session, ratio = lifetimeUploaded / max(lifetimeDownloaded, 1). Must NOT refresh the idle timer.
+  - new `removeCached(torrentId)`: throws `TranscodeError`-free `Error`→ map to 409 `{ error: 'active' }` if it is the active torrent, else `cache.remove`.
+- `src/api/torrents.ts` `registerTorrentRoutes(app, { manager, cache, getSettings, tmdb })`:
+  - `GET /api/torrents` → `{ active: ActiveTorrent & { title: string | null } | null, cached: Array<CacheEntry & { title: string | null; ratio: number; active: boolean }>, cache: { usedBytes: number; limitBytes: number } }` — `title` from `tmdb.details(tmdbId)` (cached; failures → null); cached sorted by lastAccess desc; never includes download URLs/passkeys/dirs (omit `path`).
+  - `DELETE /api/torrents/:torrentId` → `{ ok: true }` | 409 `{ error: 'active' }` | 404 `not_found`.
+  - Tests with fakes cover: shape, ratio math, title fallback null, path omitted, 409 for active, 404 for unknown.
+- Web: `api.torrents()`, `api.deleteTorrent(id)`; route `/torrents`; Nav link "Torrents"; page polls every 2 s while visible:
+  - Active card: title + release name, size, progress %, 100-cell piece bar (cell opacity = bucket value), ↓ speed, ↑ speed, peers, session ↓/↑, lifetime ratio, transcoder state (encoding / paused / segments ready), link "Back to player" is NOT needed.
+  - Cache table: title, release name, on-disk size, lifetime ↓, lifetime ↑, ratio, last watched (relative), Delete button (disabled for the active row; confirm inline with a second click, no `window.confirm`).
+  - Footer: disk cache used / limit with a bar.
+  - Empty states for no active torrent and empty cache.
+
+- [ ] Steps: TDD each server piece (RED→GREEN), then the page; `npm run typecheck`, `npx vitest run`, `npm run build`; commit `feat: torrent status page with live stats and cache history`.
