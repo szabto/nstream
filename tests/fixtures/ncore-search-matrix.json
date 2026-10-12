@@ -1,0 +1,10 @@
+{
+  "results": [
+    { "torrent_id": "3951786", "category": "hd_hun", "release_name": "The.Matrix.1999.1080p.UHD.BluRay.DDP.7.1.DoVi-HDR.x265.HuN-GOODWILL", "details_url": "https://ncore.pro/torrents.php?action=details&id=3951786", "download_url": "https://ncore.pro/torrents.php?action=download&id=3951786&key=00000000000000000000000000000000", "freeleech": true, "imdb_id": "tt0133093", "imdb_rating": "8.7", "size": "24443440997", "type": "movie", "leechers": "1", "seeders": "161" },
+    { "torrent_id": "3337485", "category": "xvid_hun", "release_name": "The.Matrix.1999.REMASTERED.BDRip.x264.HuN-prldm", "details_url": "https://ncore.pro/torrents.php?action=details&id=3337485", "download_url": "https://ncore.pro/torrents.php?action=download&id=3337485&key=00000000000000000000000000000000", "freeleech": false, "imdb_id": "tt0133093", "imdb_rating": "8.7", "size": "2100000000", "type": "movie", "leechers": "15", "seeders": "482" },
+    { "torrent_id": "1111111", "category": "hd", "release_name": "The.Matrix.1999.BDRip.x264-boOk", "details_url": "https://ncore.pro/torrents.php?action=details&id=1111111", "download_url": "https://ncore.pro/torrents.php?action=download&id=1111111&key=00000000000000000000000000000000", "freeleech": false, "imdb_id": false, "imdb_rating": null, "size": "1400000000", "type": "movie", "leechers": "2", "seeders": "27" }
+  ],
+  "total_results": "3",
+  "onpage": 3,
+  "perpage": "100"
+}
