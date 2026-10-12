@@ -1,7 +1,7 @@
 # nCore Streamer — Design Spec
 
 Date: 2026-10-12
-Status: Draft for review
+Status: Approved 2026-10-12 (amended during planning — see §14)
 
 ## 1. Purpose
 
@@ -124,16 +124,19 @@ If nCore fails, cached data is shown with a "couldn't refresh" notice.
   (`-force_key_frames expr:gte(t,n_forced*6)`), source resolution kept, bitrate scaled by
   resolution. Hardware decode via `-hwaccel videotoolbox`.
 - **HDR/DV → SDR tone mapping** via `scale_vt` colour conversion (no zscale/libplacebo in local
-  ffmpeg 8.1). *Risk — validated by the first implementation task; fallback: CPU `tonemap` path
-  or limiting output resolution for HDR sources.*
+  ffmpeg 8.1). Verified during planning on a synthetic 4K PQ HEVC clip: 4K→1080p SDR at ~6× realtime,
+  4K→4K at ~2.6×; visual quality on real DV/HDR10 content is checked in final acceptance.
 - **Audio:** selected track → AAC stereo 192 kbps.
-- **Subtitles:** burned in (`subtitles` filter for text/external, `overlay` for PGS/image subs).
+- **Subtitles:** local ffmpeg has no libass/`subtitles` filter, so **text** subtitles (embedded SRT/ASS
+  and external `.srt` files) are emitted as WebVTT (side output of the same ffmpeg run / converted
+  external file) and rendered by the browser — switching them needs no restart. **Image** subtitles
+  (PGS/VobSub) are burned in with `overlay` (switch = restart at current position).
 - **Seeking:** segment N requested →
   - exists on disk → serve;
   - current ffmpeg will produce it within ~3 segments → wait;
   - otherwise kill ffmpeg, restart with `-ss N*6`, `-start_number N`, `-output_ts_offset`.
-- **Track switch** (audio/subtitle) = new transcode session variant starting at current position;
-  player reloads source and seeks (~2 s pause).
+- **Track switch** (audio, or image subtitle) = new transcode session variant starting at current
+  position; player reloads source (~2 s pause). Text subtitle switches are client-side only.
 - Segments stored per session under `data/hls/<session>/`; deleted when session ends.
 - Only one active playback session at a time (single user); starting a new one ends the old one.
 
@@ -157,11 +160,11 @@ Player overlay while buffering shows peers, download speed, buffered-ahead secon
 - `ncore_session(id=1, cookies, updated_at)`
 - `tmdb_cache(key PK, json, fetched_at)`
 - `search_history(query PK, last_used_at)`
-- `releases(torrent_id PK, imdb_id, release_name, category, size, seeders, leechers,
-  freeleech, parsed_json, fetched_at)` + index on `imdb_id`
-- `availability(imdb_id PK, tmdb_id, available, best_seeders, checked_at)`
+- `releases(torrent_id PK, tmdb_id, json, download_url, fetched_at)` + index on `tmdb_id`
+  (`json` = browser-safe parsed release; `download_url` with passkey never leaves the server)
+- `availability(tmdb_id PK, imdb_id, available, best_seeders, checked_at)`
 - `progress(tmdb_id PK, imdb_id, torrent_id, position_s, duration_s, watched, updated_at)`
-- `cache_entries(info_hash PK, torrent_id, path, bytes, last_access)` — LRU eviction
+- `cache_entries(torrent_id PK, path, bytes, last_access)` — LRU eviction
   (default limit 100 GB) of torrents not in an active session.
 
 ## 9. Frontend
@@ -200,6 +203,9 @@ POST /api/sessions/:id/progress     {position}
 DELETE /api/sessions/:id
 GET  /stream/:sessionId/index.m3u8
 GET  /stream/:sessionId/seg/:n.ts
+GET  /stream/:sessionId/subs/:subId.vtt   (emb-N | ext-N)
+GET  /internal/file/:sessionId           (loopback only; byte ranges for ffprobe/ffmpeg)
+POST /api/search/history | POST /api/cache/clear | POST /api/logout | GET /api/status
 ```
 
 ## 11. Error handling
@@ -230,3 +236,11 @@ GET  /stream/:sessionId/seg/:n.ts
    / disable WebRTC if they fail to build.
 3. Slow swarms (few seeders) → long waits; mitigated by seeder-ranked default pick.
 4. nCore markup/JSON changes — isolated in `ncore/` with fixture tests.
+
+## 14. Amendments during planning (2026-10-12)
+
+- Text subtitles are delivered as WebVTT instead of burned in (local ffmpeg lacks libass); image subtitles still burned.
+- HLS restarts use `-copyts -start_at_zero -muxdelay 0 -muxpreload 0` and offset forced keyframes so segment N always starts at PTS N·6 (verified).
+- ffmpeg is paused (SIGSTOP) when more than 20 segments ahead of the viewer, resumed within 10.
+- Data model keyed by TMDB id; cache index keyed by nCore torrent id (torrent data stored under `data/torrents/<torrentId>`).
+- Known limitation: after a seek, a text-subtitle cue that started before the seek point is not shown.
