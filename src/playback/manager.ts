@@ -254,7 +254,8 @@ export class PlaybackManager {
         torrent = await this.deps.engine.open(torrent.torrentFile, req.torrentId, this.openOptions('full'))
       }
     } else {
-      if (prev) await this.end(prev.id)
+      // The requested torrent may be cached on disk (possibly the LRU one): never evict it here.
+      if (prev) await this.endInner(prev.id, req.torrentId)
       const url = this.deps.releases.downloadUrl(req.torrentId)
       if (!url) throw new NotFoundError(`Unknown release ${req.torrentId}`)
       const buf = await this.deps.ncore.downloadTorrent(url)
@@ -286,7 +287,7 @@ export class PlaybackManager {
         entry.info = await this.probeFn(`${this.deps.internalBaseUrl}/internal/file/${id}`)
       } catch (err) {
         // Leave no half-initialised (hls: null) entry behind: tear it down like end() would.
-        await this.end(id)
+        await this.endInner(id)
         throw err
       }
     }
@@ -412,7 +413,16 @@ export class PlaybackManager {
     this.deps.progress.save({ tmdbId: a.tmdbId, torrentId: a.torrentId, imdbId: this.deps.releases.find(a.torrentId)?.release.imdbId ?? null, position, duration })
   }
 
-  async end(sessionId: string): Promise<void> {
+  /**
+   * Ends a session (viewer DELETE, idle sweep). Shares the start() queue: run immediately, it could
+   * close the torrent a queued/in-flight same-torrent start() is about to reuse.
+   */
+  end(sessionId: string): Promise<void> {
+    return this.enqueue(() => this.endInner(sessionId))
+  }
+
+  /** Unqueued: only from code already running on the queue (startInner) or at shutdown. */
+  private async endInner(sessionId: string, keepTorrentId?: string): Promise<void> {
     const a = this.active
     if (!a || a.id !== sessionId) return
     this.active = null
@@ -433,7 +443,9 @@ export class PlaybackManager {
         void this.openSeed(a.torrentId, buf).catch((err) => this.deps.onError?.('seeding start failed', err))
       }
     }
-    await this.deps.cache.evict(this.deps.getSettings().cacheLimitGb * GB, this.protectedIds())
+    const keep = this.protectedIds()
+    if (keepTorrentId) keep.add(keepTorrentId)
+    await this.deps.cache.evict(this.deps.getSettings().cacheLimitGb * GB, keep)
   }
 
   /**
@@ -638,11 +650,13 @@ export class PlaybackManager {
     })
   }
 
-  async sweepIdle(): Promise<void> {
-    const a = this.active
-    if (a && this.now() - a.lastSeen > (this.deps.idleMs ?? 120_000)) await this.end(a.id)
-    // Seeding torrents stay open indefinitely: persist their transfer totals periodically.
-    for (const [id, t] of this.seeding) this.flushTransfer(id, t)
+  sweepIdle(): Promise<void> {
+    return this.enqueue(async () => {
+      const a = this.active
+      if (a && this.now() - a.lastSeen > (this.deps.idleMs ?? 120_000)) await this.endInner(a.id)
+      // Seeding torrents stay open indefinitely: persist their transfer totals periodically.
+      for (const [id, t] of this.seeding) this.flushTransfer(id, t)
+    })
   }
 
   activeTorrentIds(): Set<string> {
@@ -659,7 +673,8 @@ export class PlaybackManager {
   }
 
   async shutdown(): Promise<void> {
-    if (this.active) await this.end(this.active.id)
+    // Not queued: a start() stuck on nCore/peers must not hold up process exit.
+    if (this.active) await this.endInner(this.active.id)
     for (const [id, t] of this.seeding) this.flushTransfer(id, t)
   }
 

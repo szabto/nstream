@@ -319,6 +319,42 @@ describe('PlaybackManager', () => {
     expect(fs.existsSync(row!.path)).toBe(true)
   })
 
+  it('end() is serialized with start(): ending the old session while a same-torrent start is in flight does not close the torrent under the new session', async () => {
+    const { mgr, engine } = setup()
+    const a = await mgr.start({ tmdbId: 603, torrentId: '42' })
+    const next = mgr.start({ tmdbId: 603, torrentId: '42', audioIndex: 0 })
+    const ended = mgr.end(a.sessionId)
+    const b = await next
+    await ended
+    expect(engine.close).not.toHaveBeenCalled()
+    expect([...mgr.activeTorrentIds()]).toEqual(['42'])
+    expect(() => mgr.status(b.sessionId)).not.toThrow()
+  })
+
+  it('idle sweep is serialized with start() too', async () => {
+    const { mgr, engine, advance } = setup()
+    await mgr.start({ tmdbId: 603, torrentId: '42' })
+    advance(5000)
+    const next = mgr.start({ tmdbId: 603, torrentId: '42', audioIndex: 0 })
+    const swept = mgr.sweepIdle()
+    const b = await next
+    await swept
+    expect(engine.close).not.toHaveBeenCalled()
+    expect(() => mgr.status(b.sessionId)).not.toThrow()
+  })
+
+  it('starting a cached torrent never evicts it while ending the previous session', async () => {
+    const { mgr, engine, cache, root } = setup({ settings: { cacheLimitGb: 0 } })
+    const dir43 = path.join(root, 't', '43')
+    fs.mkdirSync(dir43, { recursive: true })
+    fs.writeFileSync(path.join(dir43, 'movie.mkv'), 'cached')
+    cache.touch('43', dir43, 5000)
+    await mgr.start({ tmdbId: 1, torrentId: '42' })
+    await mgr.start({ tmdbId: 2, torrentId: '43' })
+    expect(fs.existsSync(path.join(dir43, 'movie.mkv'))).toBe(true)
+    expect(engine.open).toHaveBeenLastCalledWith(expect.any(Buffer), '43', expect.objectContaining({ mode: 'full' }))
+  })
+
   it('end(): accumulates session wire bytes (received), not the disk-verified downloaded total, onto the cache entry', async () => {
     const { mgr, cache } = setup()
     const s = await mgr.start({ tmdbId: 1, torrentId: '42' })
