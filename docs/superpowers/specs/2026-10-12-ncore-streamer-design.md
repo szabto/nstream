@@ -244,3 +244,23 @@ POST /api/search/history | POST /api/cache/clear | POST /api/logout | GET /api/s
 - ffmpeg is paused (SIGSTOP) when more than 20 segments ahead of the viewer, resumed within 10.
 - Data model keyed by TMDB id; cache index keyed by nCore torrent id (torrent data stored under `data/torrents/<torrentId>`).
 - Known limitation: after a seek, a text-subtitle cue that started before the seek point is not shown.
+
+## 15. Phase 1.5 additions (approved by the user 2026-10-12)
+
+User context: Samsung QE83S90DAE (2024, Tizen 9 web runtime), Mac M5 Pro today, custom Linux NAS with an NVIDIA Quadro P1000 next.
+
+### 15.1 Playback modes (original quality first)
+Client sends capabilities when starting a session (`client: 'tizen' | 'browser'`, decodable video codecs incl. HEVC 10-bit, HDR support, audio codecs). Server chooses per session:
+- **direct** — the client plays the original file over HTTP byte ranges (`/stream/:sid/file`). Only for the Tizen app (Samsung AVPlay), when video, audio track and container are supported. Samsung TVs do not support Dolby Vision: DV with an HDR10/SDR-compatible base layer (profile 8.x, 7) is treated as HDR10; DV profile 5 (no compatible base layer) is NOT direct-playable.
+- **remux** — video stream copied, audio copied or converted (Tizen: DTS/TrueHD → EAC3 5.1; browser: non-AAC → AAC stereo), HLS MPEG-TS segments cut at the real keyframes. Keyframe times come from the MKV Cues index (read from the file tail already prefetched); files without a usable index fall back to transcode.
+- **transcode** — current path (VideoToolbox / NVENC / CPU), also used for burned image subtitles, unsupported codecs, DV profile 5, or when the user picks "Force transcode".
+The player shows the active mode ("Original", "Remux – audio converted", "Transcoded") and offers "Force transcode".
+
+### 15.2 Buffering & storage modes
+Settings: memory limit (MB), read-ahead (s), keep-behind (s), default storage mode (`rolling` | `full`), global upload limit. The settings page shows how much playback the memory limit holds at typical bitrates (4K remux ≈ 80 Mbit/s, 4K WEB ≈ 25, 1080p ≈ 12, 720p ≈ 5) and, when known, at the current release's average bitrate (size ÷ duration).
+- **rolling**: only the window [playhead − keep-behind, playhead + read-ahead] is selected/downloaded; pieces are kept in a memory chunk store up to the memory limit and spill to a temporary disk store beyond it; pieces outside the window are evicted; nothing remains after the session; no seeding of evicted pieces.
+- **full**: whole video file downloads in the background, stays in the disk cache, and keeps seeding while the server runs (per-torrent pause/resume, global upload limit); the existing LRU cache limit applies.
+Movie page offers a per-movie override ("Download & seed this one"). Status page shows the window bar, memory used vs limit, spilled bytes, and seeding torrents.
+
+### 15.3 Docker on the NAS
+Multi-stage image (web build → runtime on an NVIDIA CUDA base with an ffmpeg build that has NVENC/NVDEC/CUDA filters). Encoder backend selectable/auto-detected: `videotoolbox` | `nvenc` | `cpu`. Secrets without Keychain: nCore password in an AES-GCM encrypted file in the data volume, key from env/Docker secret. docker-compose with GPU reservation, data volume, host networking. Allowed hosts include the container host's addresses + `ALLOWED_HOSTS`.
