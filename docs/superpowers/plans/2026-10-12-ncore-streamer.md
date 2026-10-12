@@ -7438,3 +7438,21 @@ Option A agreed with the user: torrents still stop when playback ends (VIP, no h
 - `docs/TIZEN.md`: step-by-step for the user (Developer Mode with 12345 + host IP, Tizen CLI install, Samsung certificate creation incl. TV DUID, running the install script, setting a DHCP reservation for the Mac, troubleshooting).
 
 - [ ] Steps: TDD the pure parts (spatial, keyAction, apiBase normalisation, origin guard); then wiring and styles; `npm run typecheck`, `npx vitest run`, `npm run build`, `npm run tizen:build` (verify `dist-tizen/index.html` uses relative asset paths and contains config.xml); commit `feat: Samsung Tizen TV app with remote-control navigation`.
+
+---
+
+### Task 19: TV focus & Back fixes (user feedback from the real TV, 2026-10-12)
+
+**Problems reported:**
+1. Pages look highlighted on arrival (e.g. the white hero Play button) but nothing actually has focus until an arrow is pressed.
+2. In the player, with the seek bar focused, Back did not hide the controls.
+
+**Behaviour:**
+- Every page sets real focus on arrival: Home → hero Play (or first card when no hero); Movie → Play/Resume; Search → the search input; Torrents/Settings → first control; ServerSetup → address input; Player panel open → first panel item. Use a `data-autofocus` marker and a small `useAutoFocus(deps)` hook that focuses `[data-autofocus]` (or the first focusable) after the page's data has rendered, only when `document.activeElement` is body/null (never steal focus from something the user picked).
+- Returning to a page (history back) restores focus to the element that opened the next page (remember the last focused element per pathname in a module-level map; restore if still in the DOM, else autofocus).
+- Player Back precedence: open panel → close panel (focus returns to the button that opened it); else controls visible → hide controls and blur; else → leave the player. ↑ on the seek bar (top row of the controls) also hides the controls. Pure decision helper `playerBackAction(panelOpen, controlsVisible): 'close-panel' | 'hide-controls' | 'exit'` with unit tests.
+- Desktop/mouse behaviour unchanged (autofocus only when nothing is focused; focus ring only on :focus-visible).
+
+**Files:** `web/src/nav/useAutoFocus.ts` (new), `web/src/nav/focusMemory.ts` (new), `web/src/player/keys.ts`, `web/src/pages/*.tsx`, `web/src/components/Hero.tsx`, `web/src/player/Controls.tsx`, `web/src/pages/Player.tsx`, tests in `tests/web/`.
+
+- [ ] Steps: TDD the pure helpers; wire; `npm run typecheck`, `npx vitest run`, `npm run build`, `npm run tizen:build`; commit `fix(tv): real focus on page arrival, focus restore, Back hides player controls`.
