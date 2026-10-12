@@ -131,6 +131,54 @@ describe('HlsSession process control (fake ffmpeg)', () => {
     await s.stop()
   })
 
+  it('deletes segments far behind the viewer and restarts when a pruned segment is requested again', async () => {
+    const dir = tmp()
+    const runDirs: string[] = []
+    const s = new HlsSession({
+      input: 'x', info: { ...fakeInfo, duration: 600 }, audioIndex: null, burnSubtitleIndex: null, dir, maxHeight: 1080, pollMs: 20,
+      spawn: (_cmd, args) => {
+        const outDir = path.dirname(args[args.indexOf('-hls_segment_filename') + 1])
+        const start = Number(args[args.indexOf('-start_number') + 1])
+        runDirs.push(outDir)
+        setTimeout(() => { try { fs.writeFileSync(path.join(outDir, `seg${start}.ts`), '') } catch {} }, 30)
+        return spawn('sleep', ['30'])
+      },
+    })
+    s.prewarm(0)
+    const first = runDirs[0]
+    fs.writeFileSync(path.join(first, 'sub0.vtt'), 'WEBVTT\n')
+    for (let n = 0; n <= 55; n++) fs.writeFileSync(path.join(first, `seg${n}.ts`), '')
+    expect(await s.getSegment(55)).toBe(path.join(first, 'seg55.ts'))
+    for (let n = 0; n <= 4; n++) expect(fs.existsSync(path.join(first, `seg${n}.ts`))).toBe(false)
+    expect(fs.existsSync(path.join(first, 'seg5.ts'))).toBe(true)
+    expect(fs.existsSync(path.join(first, 'sub0.vtt'))).toBe(true)
+    expect(s.status().segmentsDone).toBe(51)
+    const again = await s.getSegment(2)
+    expect(runDirs).toHaveLength(2)
+    expect(again).toBe(path.join(runDirs[1], 'seg2.ts'))
+    expect(s.status().startSegment).toBe(2)
+    await s.stop()
+  })
+
+  it('drops segments of an older run far ahead after seeking back', async () => {
+    const runDirs: string[] = []
+    const s = new HlsSession({
+      input: 'x', info: { ...fakeInfo, duration: 1200 }, audioIndex: null, burnSubtitleIndex: null, dir: tmp(), maxHeight: 1080, pollMs: 20,
+      spawn: (_cmd, args) => {
+        const outDir = path.dirname(args[args.indexOf('-hls_segment_filename') + 1])
+        const start = Number(args[args.indexOf('-start_number') + 1])
+        runDirs.push(outDir)
+        setTimeout(() => { try { fs.writeFileSync(path.join(outDir, `seg${start}.ts`), '') } catch {} }, 30)
+        return spawn('sleep', ['30'])
+      },
+    })
+    await s.getSegment(150)
+    await s.getSegment(0)
+    expect(fs.existsSync(path.join(runDirs[0], 'seg150.ts'))).toBe(false)
+    expect(s.status().segmentsDone).toBe(1)
+    await s.stop()
+  })
+
   it('a newer concurrent request supersedes an older one instead of restarting against it', async () => {
     let spawnCount = 0
     const s = new HlsSession({
@@ -305,6 +353,31 @@ describe('HlsSession remux process control (fake ffmpeg)', () => {
     fs.writeFileSync(path.join(runDir, 'list.csv'), 'seg2.ts,0.000000,17.999000\n')
     expect(await p).toBe(path.join(runDir, 'seg2.ts'))
     expect(s.status()).toMatchObject({ segmentsDone: 1, highestDone: 2, startSegment: 2 })
+    await s.stop()
+  })
+
+  it('a pruned remux segment still listed in list.csv is not counted as done again', async () => {
+    let runDir = ''
+    const starts = Array.from({ length: 100 }, (_, i) => i * 6)
+    const s = new HlsSession({
+      input: 'x', info: { ...fakeInfo, duration: 600 }, audioIndex: null, burnSubtitleIndex: null, dir: tmp(), maxHeight: 1080, pollMs: 20,
+      kind: 'remux', remux: { plan: { starts, firstKeyframe: 0 }, audio: 'copy' },
+      spawn: (_cmd, a) => {
+        runDir = path.dirname(a[a.indexOf('-segment_list') + 1])
+        return spawn('sleep', ['30'])
+      },
+    })
+    s.prewarm(0)
+    let csv = ''
+    for (let n = 0; n <= 55; n++) {
+      fs.writeFileSync(path.join(runDir, `seg${n}.ts`), '')
+      csv += `seg${n}.ts,${n * 6}.000000,${n * 6 + 6}.000000\n`
+    }
+    fs.writeFileSync(path.join(runDir, 'list.csv'), csv)
+    await s.getSegment(55)
+    await new Promise((r) => setTimeout(r, 80))
+    expect(fs.existsSync(path.join(runDir, 'seg0.ts'))).toBe(false)
+    expect(s.status().segmentsDone).toBe(51)
     await s.stop()
   })
 

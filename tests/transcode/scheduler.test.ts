@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { decideSegment, throttle } from '../../src/transcode/scheduler.ts'
+import { decideSegment, KEEP_AHEAD, KEEP_BEHIND, PAUSE_AHEAD, prunable, throttle } from '../../src/transcode/scheduler.ts'
 
 describe('decideSegment', () => {
   const enc = { running: true, startSegment: 10, highestDone: 12 }
@@ -13,6 +13,21 @@ describe('decideSegment', () => {
     expect(decideSegment(5, false, enc)).toBe('restart')
     expect(decideSegment(13, false, { ...enc, running: false })).toBe('restart')
     expect(decideSegment(0, false, null)).toBe('restart')
+  })
+  it('restarts for a segment this run already produced but which was pruned from disk', () => {
+    expect(decideSegment(11, false, enc)).toBe('restart')
+    expect(decideSegment(12, false, enc)).toBe('restart')
+  })
+})
+
+describe('prunable', () => {
+  it('keeps a window of KEEP_BEHIND segments behind and KEEP_AHEAD ahead of the viewer', () => {
+    expect(KEEP_BEHIND).toBe(50)
+    expect(KEEP_AHEAD).toBeGreaterThan(PAUSE_AHEAD)
+    expect(prunable(49, 100)).toBe(true)
+    expect(prunable(50, 100)).toBe(false)
+    expect(prunable(100 + KEEP_AHEAD, 100)).toBe(false)
+    expect(prunable(101 + KEEP_AHEAD, 100)).toBe(true)
   })
 })
 

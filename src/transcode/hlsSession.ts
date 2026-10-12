@@ -12,7 +12,7 @@ import { buildPlanPlaylist, buildVodPlaylist, segmentCount } from './playlist.ts
 import type { MediaInfo } from './probe.ts'
 import { buildRemuxArgs, segmentAt } from './remuxArgs.ts'
 import type { RemuxPlan } from './remuxArgs.ts'
-import { decideSegment, throttle } from './scheduler.ts'
+import { decideSegment, prunable, throttle } from './scheduler.ts'
 import type { EncoderView } from './scheduler.ts'
 
 export type SpawnFn = (cmd: string, args: string[]) => ChildProcess
@@ -50,6 +50,8 @@ interface Run {
   running: boolean
   paused: boolean
   highestDone: number
+  /** Segment numbers this run has reported complete (so a pruned one isn't re-added from list.csv). */
+  seen: Set<number>
   killedByUs: boolean
   stderr: string
   exited: Promise<void>
@@ -175,6 +177,7 @@ export class HlsSession {
   private tick(): void {
     if (this.stopped || !this.run) return
     this.scan(this.run)
+    this.prune()
     const r = this.run
     if (!r.running) return
     const action = throttle(this.lastRequested, r.highestDone, r.paused)
@@ -207,11 +210,29 @@ export class HlsSession {
   private scan(run: Run): void {
     for (const f of this.completed(run)) {
       const n = Number(SEGMENT_FILE.exec(f)![1])
+      if (run.seen.has(n)) continue
+      run.seen.add(n)
       if (!this.done.has(n)) {
         this.done.set(n, path.join(run.dir, f))
         this.crashes = 0
       }
       if (n > run.highestDone) run.highestDone = n
+    }
+  }
+
+  /**
+   * Bound disk use: delete finished segments outside the window around the viewer (sub*.vtt stay,
+   * they're merged across runs). A later request for a pruned segment restarts ffmpeg there.
+   */
+  private prune(): void {
+    for (const [n, file] of this.done) {
+      if (!prunable(n, this.lastRequested)) continue
+      this.done.delete(n)
+      try {
+        fs.rmSync(file, { force: true })
+      } catch {
+        // best effort; stop() removes the whole directory anyway
+      }
     }
   }
 
@@ -251,6 +272,7 @@ export class HlsSession {
       running: true,
       paused: false,
       highestDone: segment - 1,
+      seen: new Set(),
       killedByUs: false,
       stderr: '',
       exited: new Promise((r) => (resolveExit = r)),
