@@ -1,0 +1,63 @@
+declare module 'webtorrent' {
+  import type { EventEmitter } from 'node:events'
+  import type { Readable } from 'node:stream'
+
+  export interface WTFile {
+    name: string
+    path: string
+    length: number
+    offset: number
+    downloaded: number
+    progress: number
+    select(priority?: number): void
+    deselect(): void
+    createReadStream(opts?: { start?: number; end?: number }): Readable
+    arrayBuffer(opts?: { start?: number; end?: number }): Promise<ArrayBuffer>
+  }
+
+  export interface WTTorrent extends EventEmitter {
+    infoHash: string
+    name: string
+    files: WTFile[]
+    pieceLength: number
+    numPeers: number
+    downloadSpeed: number
+    uploadSpeed: number
+    progress: number
+    downloaded: number
+    torrentFile: Buffer
+    ready: boolean
+    select(from: number, to: number, priority?: number): void
+    deselect(from: number, to: number): void
+    addPeer(addr: string): boolean
+  }
+
+  export interface WTOptions {
+    dht?: boolean
+    lsd?: boolean
+    utPex?: boolean
+    natUpnp?: boolean
+    natPmp?: boolean
+    webSeeds?: boolean
+    utp?: boolean
+    tracker?: boolean | object
+  }
+
+  export interface AddOptions {
+    path?: string
+    deselect?: boolean
+    private?: boolean
+    announce?: string[]
+    name?: string
+  }
+
+  export default class WebTorrent extends EventEmitter {
+    constructor(opts?: WTOptions)
+    torrents: WTTorrent[]
+    add(id: Buffer | string, opts?: AddOptions, cb?: (t: WTTorrent) => void): WTTorrent
+    seed(input: string | string[] | Buffer, opts?: AddOptions, cb?: (t: WTTorrent) => void): WTTorrent
+    remove(id: string | WTTorrent, opts?: { destroyStore?: boolean }, cb?: (err?: Error) => void): void
+    address(): { address: string; port: number } | null
+    destroy(cb?: (err?: Error) => void): void
+  }
+}
