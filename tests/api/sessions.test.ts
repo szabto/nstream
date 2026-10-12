@@ -21,6 +21,11 @@ function setup() {
     reportProgress: vi.fn((id: string) => known(id)),
     end: vi.fn(async () => {}),
     file: vi.fn((id: string) => { known(id); return { name: 'f', length: 4, createReadStream: () => Readable.from([Buffer.from('abcd')]) } }),
+    directFile: vi.fn((id: string) => {
+      known(id)
+      const data = Buffer.from('0123456789')
+      return { name: 'Movie.2024.mkv', length: 10, createReadStream: ({ start, end }: { start: number; end: number }) => Readable.from([data.subarray(start, end + 1)]) }
+    }),
     clearCache: vi.fn(async () => ['x']),
   } as unknown as PlaybackManager & { clearCache: () => Promise<string[]> }
   const app = Fastify()
@@ -68,5 +73,36 @@ describe('session API', () => {
     expect((await app.inject('/api/sessions/s1/status')).json()).toEqual({ sessionId: 's1', peers: 1 })
     expect((await app.inject({ method: 'DELETE', url: '/api/sessions/s1' })).json()).toEqual({ ok: true })
     expect((await app.inject({ method: 'POST', url: '/api/cache/clear' })).json()).toEqual({ removed: ['x'] })
+  })
+
+  it('POST /api/sessions accepts client capabilities and forceTranscode, rejects malformed caps', async () => {
+    const { app, manager } = setup()
+    const caps = { client: 'tizen', video: ['h264', 'hevc10'], hdr: true, audio: ['eac3'], containers: ['mkv'] }
+    const ok = await app.inject({ method: 'POST', url: '/api/sessions', payload: { tmdbId: 1, torrentId: '42', caps, forceTranscode: true } })
+    expect(ok.statusCode).toBe(200)
+    expect(manager.start).toHaveBeenCalledWith({ tmdbId: 1, torrentId: '42', caps, forceTranscode: true })
+    const badClient = await app.inject({ method: 'POST', url: '/api/sessions', payload: { tmdbId: 1, torrentId: '42', caps: { ...caps, client: 'roku' } } })
+    expect(badClient.statusCode).toBe(400)
+    const missing = await app.inject({ method: 'POST', url: '/api/sessions', payload: { tmdbId: 1, torrentId: '42', caps: { client: 'tizen' } } })
+    expect(missing.statusCode).toBe(400)
+    // Fastify's Ajv strips unknown properties (removeAdditional) rather than rejecting them.
+    const extra = await app.inject({ method: 'POST', url: '/api/sessions', payload: { tmdbId: 1, torrentId: '42', caps: { ...caps, evil: 1 } } })
+    expect(extra.statusCode).toBe(200)
+    expect(manager.start).toHaveBeenLastCalledWith({ tmdbId: 1, torrentId: '42', caps })
+  })
+
+  it('GET /stream/:id/file serves the original file with byte ranges and a video content type', async () => {
+    const { app, manager } = setup()
+    const full = await app.inject({ url: '/stream/s1/file', remoteAddress: '192.168.1.20' })
+    expect(full.statusCode).toBe(200)
+    expect(full.headers['content-type']).toBe('video/x-matroska')
+    expect(full.headers['accept-ranges']).toBe('bytes')
+    expect(full.body).toBe('0123456789')
+    const part = await app.inject({ url: '/stream/s1/file', headers: { range: 'bytes=2-4' }, remoteAddress: '192.168.1.20' })
+    expect(part.statusCode).toBe(206)
+    expect(part.headers['content-range']).toBe('bytes 2-4/10')
+    expect(part.body).toBe('234')
+    expect(manager.directFile).toHaveBeenCalledWith('s1')
+    expect((await app.inject('/stream/nope/file')).statusCode).toBe(404)
   })
 })

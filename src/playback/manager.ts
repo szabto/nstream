@@ -7,14 +7,18 @@ import type { NcoreClient } from '../ncore/client.ts'
 import type { Lang } from '../ncore/types.ts'
 import { srtToVtt } from '../shared/vtt.ts'
 import type { OpenedTorrent, StreamableFile, TorrentEngine } from '../torrent/engine.ts'
-import { SEGMENT_SECONDS } from '../transcode/ffmpegArgs.ts'
 import { HlsSession } from '../transcode/hlsSession.ts'
 import type { HlsSessionOptions } from '../transcode/hlsSession.ts'
+import { BROWSER_DEFAULT_CAPS, choosePlayback } from '../transcode/modes.ts'
+import type { AudioMode, ClientCaps, PlaybackChoice, PlaybackMode } from '../transcode/modes.ts'
 import { probe as realProbe } from '../transcode/probe.ts'
 import type { AudioTrack, MediaInfo, SubtitleTrack } from '../transcode/probe.ts'
+import { planSegments } from '../transcode/remuxArgs.ts'
+import type { RemuxPlan } from '../transcode/remuxArgs.ts'
 import { pickAudio } from '../transcode/tracks.ts'
 import { diskUsage } from './cacheIndex.ts'
 import type { CacheIndex } from './cacheIndex.ts'
+import { readFileKeyframes } from './keyframes.ts'
 
 export interface StartRequest {
   tmdbId: number
@@ -22,6 +26,9 @@ export interface StartRequest {
   audioIndex?: number | null
   subtitleId?: string | null
   startAt?: number
+  /** What the client can play; missing → BROWSER_DEFAULT_CAPS (H.264 + AAC/MP3 over HLS). */
+  caps?: ClientCaps
+  forceTranscode?: boolean
 }
 
 export interface SessionInfo {
@@ -34,7 +41,13 @@ export interface SessionInfo {
   audioIndex: number | null
   burnedSubtitleId: string | null
   startAt: number
+  /** HLS playlist — always valid (in direct mode it is a not-yet-started remux/transcode fallback). */
   playlistUrl: string
+  mode: PlaybackMode
+  modeReason: string
+  audioMode: AudioMode
+  /** Original file over HTTP byte ranges; only in direct mode. */
+  directUrl: string | null
 }
 
 export interface PlaybackStatus {
@@ -69,7 +82,7 @@ export interface ActiveTorrent {
   segmentsDone: number
 }
 
-export type HlsLike = Pick<HlsSession, 'playlist' | 'prewarm' | 'getSegment' | 'subtitleVtt' | 'status' | 'stop'>
+export type HlsLike = Pick<HlsSession, 'playlist' | 'segmentAt' | 'prewarm' | 'getSegment' | 'subtitleVtt' | 'status' | 'stop'>
 
 export interface ManagerDeps {
   releases: Pick<ReleaseService, 'downloadUrl' | 'find'>
@@ -81,6 +94,8 @@ export interface ManagerDeps {
   internalBaseUrl: string
   getSettings: () => { lang: Lang; cacheLimitGb: number }
   probe?: (input: string) => Promise<MediaInfo>
+  /** Video keyframe times (raw container timestamps) from the file's index; null when unavailable. */
+  readKeyframes?: (torrent: OpenedTorrent, info: MediaInfo) => Promise<number[] | null>
   createSession?: (opts: HlsSessionOptions) => HlsLike
   idleMs?: number
   maxHeight?: number
@@ -93,12 +108,26 @@ interface Active {
   torrentId: string
   torrent: OpenedTorrent
   info: MediaInfo | null
+  /** undefined = not read yet; null = no usable index. Cached with `info` for the torrent's lifetime. */
+  keyframes: number[] | null | undefined
   subtitles: SubtitleTrack[]
   hls: HlsLike | null
   lastSeen: number
 }
 
 const GB = 1024 ** 3
+/** A keyframe index whose plan has longer segments than this is too sparse to remux with. */
+const MAX_REMUX_SEGMENT = 20
+
+/** Remux plan on the -start_at_zero timeline, or null when the index is missing or too sparse. */
+function remuxPlan(keyframes: number[] | null | undefined, info: MediaInfo): RemuxPlan | null {
+  if (!keyframes || keyframes.length === 0) return null
+  const kf = keyframes.map((t) => t - info.startTime).filter((t) => t > -0.001).map((t) => Math.max(0, t))
+  if (kf.length === 0) return null
+  const starts = planSegments(kf, info.duration)
+  const longest = Math.max(...starts.map((s, i) => (i + 1 < starts.length ? starts[i + 1] : info.duration) - s))
+  return longest > MAX_REMUX_SEGMENT ? null : { starts, firstKeyframe: kf[0] }
+}
 
 function externalSubtitleTracks(t: OpenedTorrent): SubtitleTrack[] {
   return t.subtitles
@@ -118,6 +147,7 @@ function externalSubtitleTracks(t: OpenedTorrent): SubtitleTrack[] {
 export class PlaybackManager {
   private readonly deps: ManagerDeps
   private readonly probeFn: (input: string) => Promise<MediaInfo>
+  private readonly readKeyframes: (torrent: OpenedTorrent, info: MediaInfo) => Promise<number[] | null>
   private readonly createSession: (opts: HlsSessionOptions) => HlsLike
   private readonly now: () => number
   private active: Active | null = null
@@ -126,6 +156,7 @@ export class PlaybackManager {
   constructor(deps: ManagerDeps) {
     this.deps = deps
     this.probeFn = deps.probe ?? ((input) => realProbe(input))
+    this.readKeyframes = deps.readKeyframes ?? ((t, info) => readFileKeyframes(t.video, info.container))
     this.createSession = deps.createSession ?? ((opts) => new HlsSession(opts))
     this.now = deps.now ?? Date.now
   }
@@ -154,9 +185,11 @@ export class PlaybackManager {
     const prev = this.active
     let torrent: OpenedTorrent
     let info: MediaInfo | null = null
+    let keyframes: number[] | null | undefined
     if (prev && prev.torrentId === req.torrentId) {
       torrent = prev.torrent
       info = prev.info
+      keyframes = prev.keyframes
       await prev.hls?.stop()
       this.active = null
     } else {
@@ -168,7 +201,7 @@ export class PlaybackManager {
     }
 
     const id = crypto.randomUUID()
-    const entry: Active = { id, tmdbId: req.tmdbId, torrentId: req.torrentId, torrent, info, subtitles: [], hls: null, lastSeen: this.now() }
+    const entry: Active = { id, tmdbId: req.tmdbId, torrentId: req.torrentId, torrent, info, keyframes, subtitles: [], hls: null, lastSeen: this.now() }
     this.active = entry
 
     if (!entry.info) {
@@ -181,12 +214,20 @@ export class PlaybackManager {
       }
     }
     const media = entry.info
+    if (entry.keyframes === undefined) entry.keyframes = await this.readKeyframes(torrent, media).catch(() => null)
     entry.subtitles = [...media.subtitles, ...externalSubtitleTracks(torrent)]
 
     const settings = this.deps.getSettings()
     const audioIndex = req.audioIndex !== undefined ? req.audioIndex : pickAudio(media.audio, settings.lang)
     const chosenSub = req.subtitleId ? entry.subtitles.find((s) => s.id === req.subtitleId) : undefined
     const burn = chosenSub && chosenSub.kind === 'image' && !chosenSub.external ? chosenSub : null
+
+    const plan = remuxPlan(entry.keyframes, media)
+    const caps = req.caps ?? BROWSER_DEFAULT_CAPS
+    const modeOpts = { audioIndex, burnImageSub: burn !== null, forceTranscode: req.forceTranscode === true, hasKeyframes: plan !== null }
+    const choice = choosePlayback(media, caps, modeOpts)
+    // Direct play still gets an HLS session (never pre-warmed) as the fallback behind playlistUrl.
+    const hlsChoice: PlaybackChoice = choice.mode === 'direct' ? choosePlayback(media, { ...caps, containers: [] }, modeOpts) : choice
 
     entry.hls = this.createSession({
       input: `${this.deps.internalBaseUrl}/internal/file/${id}`,
@@ -195,10 +236,12 @@ export class PlaybackManager {
       burnSubtitleIndex: burn ? burn.index : null,
       dir: path.join(this.deps.hlsDir, id),
       maxHeight: this.deps.maxHeight ?? 2160,
+      kind: hlsChoice.mode === 'remux' ? 'remux' : 'transcode',
+      ...(hlsChoice.mode === 'remux' && plan ? { remux: { plan, audio: hlsChoice.audio } } : {}),
     })
 
     const startAt = req.startAt ?? this.resumePosition(req.tmdbId, media.duration)
-    entry.hls.prewarm(Math.floor(startAt / SEGMENT_SECONDS))
+    if (choice.mode !== 'direct') entry.hls.prewarm(entry.hls.segmentAt(startAt))
     const releaseName = this.deps.releases.find(req.torrentId)?.release.name
     this.deps.cache.touch(req.torrentId, torrent.dir, 0, { name: releaseName, tmdbId: req.tmdbId, sizeBytes: torrent.video.length })
 
@@ -213,12 +256,21 @@ export class PlaybackManager {
       burnedSubtitleId: burn ? burn.id : null,
       startAt,
       playlistUrl: `/stream/${id}/index.m3u8`,
+      mode: choice.mode,
+      modeReason: choice.reason,
+      audioMode: choice.audio,
+      directUrl: choice.mode === 'direct' ? `/stream/${id}/file` : null,
     }
   }
 
   file(sessionId: string): StreamableFile {
     // The internal file route is hit by ffprobe/ffmpeg, not the viewer: it must not refresh lastSeen.
     return this.get(sessionId, false).torrent.video
+  }
+
+  /** The original video file for direct play. Viewer traffic: refreshes the idle timer. */
+  directFile(sessionId: string): StreamableFile {
+    return this.get(sessionId).torrent.video
   }
 
   playlist(sessionId: string): string {

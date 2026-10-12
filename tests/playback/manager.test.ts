@@ -13,15 +13,23 @@ import type { MediaInfo } from '../../src/transcode/probe.ts'
 import type { HlsSessionOptions } from '../../src/transcode/hlsSession.ts'
 import type { Release } from '../../src/ncore/types.ts'
 import { NotFoundError } from '../../src/errors.ts'
+import { segmentAt as planSegmentAt } from '../../src/transcode/remuxArgs.ts'
+import type { ClientCaps } from '../../src/transcode/modes.ts'
+
+const every2s = (until: number) => Array.from({ length: until / 2 }, (_, i) => i * 2)
+const TIZEN: ClientCaps = { client: 'tizen', video: ['h264', 'hevc', 'hevc10'], hdr: true, audio: ['aac', 'ac3', 'eac3'], containers: ['mkv', 'mp4'] }
 
 const fakeRelease = (name: string): Release => ({ name } as unknown as Release)
 
 const info: MediaInfo = {
   duration: 6000,
-  video: { codec: 'h264', width: 1920, height: 1080, hdr: false },
+  container: 'matroska',
+  bitRate: null,
+  startTime: 0,
+  video: { codec: 'h264', width: 1920, height: 1080, hdr: false, bitDepth: 8, dvProfile: null, dvCompatId: null },
   audio: [
-    { index: 0, lang: 'eng', codec: 'ac3', channels: 6, title: null, isDefault: true },
-    { index: 1, lang: 'hun', codec: 'ac3', channels: 6, title: null, isDefault: false },
+    { index: 0, lang: 'eng', codec: 'ac3', profile: null, channels: 6, title: null, isDefault: true },
+    { index: 1, lang: 'hun', codec: 'ac3', profile: null, channels: 6, title: null, isDefault: false },
   ],
   subtitles: [
     { id: 'emb-0', index: 0, lang: 'hun', codec: 'subrip', title: null, forced: false, kind: 'text', external: false },
@@ -55,7 +63,9 @@ function setup() {
     }),
     close: vi.fn(async () => {}),
   }
-  const probe = vi.fn(async () => info)
+  const probe = vi.fn(async (): Promise<MediaInfo> => info)
+  // Default: no keyframe index → the transcode path (what every pre-Task-21 test assumes).
+  const readKeyframes = vi.fn(async (): Promise<number[] | null> => null)
   let now = 0
   const mgr = new PlaybackManager({
     releases: {
@@ -70,9 +80,11 @@ function setup() {
     internalBaseUrl: 'http://127.0.0.1:8080',
     getSettings: () => ({ lang: 'hu', cacheLimitGb: 100 }),
     probe,
+    readKeyframes,
     createSession: (opts) => {
       const hls = {
         playlist: () => '#EXTM3U',
+        segmentAt: (t: number) => (opts.remux ? planSegmentAt(opts.remux.plan.starts, t) : Math.floor(t / 6)),
         prewarm: vi.fn(),
         getSegment: vi.fn(async (n: number) => `/seg${n}.ts`),
         subtitleVtt: (i: number) => `WEBVTT\n\nemb ${i}`,
@@ -85,7 +97,7 @@ function setup() {
     idleMs: 1000,
     now: () => now,
   })
-  return { mgr, engine, probe, sessions, progress, cache, root, advance: (ms: number) => { now += ms } }
+  return { mgr, engine, probe, readKeyframes, sessions, progress, cache, root, advance: (ms: number) => { now += ms } }
 }
 
 describe('PlaybackManager', () => {
@@ -305,5 +317,93 @@ describe('PlaybackManager', () => {
     const s2 = await mgr.start({ tmdbId: 1, torrentId: '42' })
     await mgr.end(s2.sessionId)
     expect(cache.all()[0]).toMatchObject({ downloadedBytes: 12, uploadedBytes: 8 })
+  })
+
+  describe('playback modes', () => {
+    it('no caps (current web player) + H.264/AC3 with a keyframe index → remux, audio to AAC', async () => {
+      const { mgr, sessions, readKeyframes, progress } = setup()
+      readKeyframes.mockResolvedValue(every2s(6000))
+      progress.save({ tmdbId: 603, position: 1303, duration: 6000 })
+      const s = await mgr.start({ tmdbId: 603, torrentId: '42' })
+      expect(s).toMatchObject({ mode: 'remux', audioMode: 'aac', directUrl: null, playlistUrl: `/stream/${s.sessionId}/index.m3u8` })
+      expect(s.modeReason).toMatch(/AAC/)
+      expect(sessions[0].opts.kind).toBe('remux')
+      expect(sessions[0].opts.remux!.audio).toBe('aac')
+      expect(sessions[0].opts.remux!.plan.starts.slice(0, 4)).toEqual([0, 6, 12, 18])
+      expect(sessions[0].opts.remux!.plan.firstKeyframe).toBe(0)
+      expect(sessions[0].hls.prewarm).toHaveBeenCalledWith(217) // 1303 s lies in [1302, 1308)
+    })
+
+    it('no keyframe index → transcode', async () => {
+      const { mgr, sessions } = setup()
+      const s = await mgr.start({ tmdbId: 1, torrentId: '42' })
+      expect(s).toMatchObject({ mode: 'transcode', audioMode: 'aac', directUrl: null })
+      expect(s.modeReason).toMatch(/keyframe/i)
+      expect(sessions[0].opts.kind).toBe('transcode')
+    })
+
+    it('a sparse index (segments over 20 s) is not usable for remuxing', async () => {
+      const { mgr, readKeyframes } = setup()
+      readKeyframes.mockResolvedValue(Array.from({ length: 200 }, (_, i) => i * 30))
+      expect((await mgr.start({ tmdbId: 1, torrentId: '42' })).mode).toBe('transcode')
+    })
+
+    it('keyframes are shifted onto the -start_at_zero timeline', async () => {
+      const { mgr, probe, readKeyframes, sessions } = setup()
+      probe.mockResolvedValue({ ...info, startTime: 0.5 })
+      readKeyframes.mockResolvedValue(every2s(6000).map((t) => t + 0.5))
+      await mgr.start({ tmdbId: 1, torrentId: '42' })
+      expect(sessions[0].opts.remux!.plan.starts.slice(0, 3)).toEqual([0, 6, 12])
+    })
+
+    it('tizen caps + supported container/codecs → direct; a remux fallback session is ready but not started', async () => {
+      const { mgr, sessions, readKeyframes } = setup()
+      readKeyframes.mockResolvedValue(every2s(6000))
+      const s = await mgr.start({ tmdbId: 1, torrentId: '42', caps: TIZEN })
+      expect(s).toMatchObject({ mode: 'direct', audioMode: 'copy', directUrl: `/stream/${s.sessionId}/file` })
+      expect(sessions[0].opts.kind).toBe('remux')
+      expect(sessions[0].hls.prewarm).not.toHaveBeenCalled()
+      expect(mgr.directFile(s.sessionId).name).toBe('movie.mkv')
+    })
+
+    it('tizen + TrueHD → remux with EAC3', async () => {
+      const { mgr, probe, readKeyframes, sessions } = setup()
+      probe.mockResolvedValue({ ...info, audio: [{ ...info.audio[1], codec: 'truehd', channels: 8 }] })
+      readKeyframes.mockResolvedValue(every2s(6000))
+      const s = await mgr.start({ tmdbId: 1, torrentId: '42', caps: TIZEN })
+      expect(s).toMatchObject({ mode: 'remux', audioMode: 'eac3' })
+      expect(sessions[0].opts.remux!.audio).toBe('eac3')
+    })
+
+    it('forceTranscode and burned image subtitles transcode even with an index', async () => {
+      const { mgr, readKeyframes, sessions } = setup()
+      readKeyframes.mockResolvedValue(every2s(6000))
+      expect((await mgr.start({ tmdbId: 1, torrentId: '42', caps: TIZEN, forceTranscode: true })).mode).toBe('transcode')
+      expect(sessions[0].opts.kind).toBe('transcode')
+      const burned = await mgr.start({ tmdbId: 1, torrentId: '42', subtitleId: 'emb-1' })
+      expect(burned).toMatchObject({ mode: 'transcode', burnedSubtitleId: 'emb-1' })
+    })
+
+    it('reads the keyframe index once per torrent (cached with the probe)', async () => {
+      const { mgr, readKeyframes } = setup()
+      readKeyframes.mockResolvedValue(every2s(6000))
+      await mgr.start({ tmdbId: 1, torrentId: '42' })
+      await mgr.start({ tmdbId: 1, torrentId: '42', audioIndex: 0 })
+      expect(readKeyframes).toHaveBeenCalledTimes(1)
+      expect(readKeyframes).toHaveBeenCalledWith(expect.objectContaining({ key: '42' }), expect.objectContaining({ container: 'matroska' }))
+    })
+
+    it('directFile() refreshes the idle timer (the viewer is streaming it); file() does not', async () => {
+      const { mgr, advance } = setup()
+      const s = await mgr.start({ tmdbId: 1, torrentId: '42', caps: TIZEN })
+      advance(900)
+      mgr.directFile(s.sessionId)
+      advance(900)
+      await mgr.sweepIdle()
+      expect(mgr.file(s.sessionId).name).toBe('movie.mkv')
+      advance(1100)
+      await mgr.sweepIdle()
+      expect(() => mgr.directFile(s.sessionId)).toThrow(NotFoundError)
+    })
   })
 })

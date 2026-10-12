@@ -22,14 +22,19 @@ export function parseRange(header: string | undefined, size: number): ByteRange 
   return { start, end }
 }
 
-export function sendRange(reply: FastifyReply, file: StreamableFile, rangeHeader: string | undefined): FastifyReply {
+export function sendRange(
+  reply: FastifyReply,
+  file: StreamableFile,
+  rangeHeader: string | undefined,
+  contentType = 'application/octet-stream',
+): FastifyReply {
   const range = parseRange(rangeHeader, file.length)
   if (range === 'unsatisfiable') return reply.code(416).header('content-range', `bytes */${file.length}`).send()
   const { start, end } = range ?? { start: 0, end: file.length - 1 }
   reply
     .code(range ? 206 : 200)
     .header('accept-ranges', 'bytes')
-    .header('content-type', 'application/octet-stream')
+    .header('content-type', contentType)
     .header('content-length', String(end - start + 1))
   if (range) reply.header('content-range', `bytes ${start}-${end}/${file.length}`)
   return reply.send(file.createReadStream({ start, end }))

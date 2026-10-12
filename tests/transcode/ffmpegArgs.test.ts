@@ -2,7 +2,10 @@ import { describe, it, expect } from 'vitest'
 import { buildFfmpegArgs, outputSize, videoBitrateKbps } from '../../src/transcode/ffmpegArgs.ts'
 import type { MediaInfo } from '../../src/transcode/probe.ts'
 
-const info = (codec: string, w: number, h: number, hdr = false): MediaInfo => ({ duration: 600, video: { codec, width: w, height: h, hdr }, audio: [], subtitles: [] })
+const info = (codec: string, w: number, h: number, hdr = false): MediaInfo => ({
+  duration: 600, container: 'matroska', bitRate: null, startTime: 0,
+  video: { codec, width: w, height: h, hdr, bitDepth: hdr ? 10 : 8, dvProfile: null, dvCompatId: null }, audio: [], subtitles: [],
+})
 const job = (over: Partial<Parameters<typeof buildFfmpegArgs>[0]> = {}) => ({
   input: 'http://127.0.0.1:8080/internal/file/s1', info: info('h264', 1920, 1080), startSegment: 0, audioIndex: 0,
   burnSubtitleIndex: null, textSubtitleIndexes: [], outDir: '/tmp/run', maxHeight: 2160, ...over,

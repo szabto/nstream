@@ -4,9 +4,12 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { TranscodeError } from '../errors.ts'
 import { mergeCues, parseVtt, serializeVtt } from '../shared/vtt.ts'
-import { buildFfmpegArgs } from './ffmpegArgs.ts'
-import { buildVodPlaylist, segmentCount } from './playlist.ts'
+import { buildFfmpegArgs, SEGMENT_SECONDS } from './ffmpegArgs.ts'
+import type { AudioMode } from './modes.ts'
+import { buildPlanPlaylist, buildVodPlaylist, segmentCount } from './playlist.ts'
 import type { MediaInfo } from './probe.ts'
+import { buildRemuxArgs, segmentAt } from './remuxArgs.ts'
+import type { RemuxPlan } from './remuxArgs.ts'
 import { decideSegment, throttle } from './scheduler.ts'
 import type { EncoderView } from './scheduler.ts'
 
@@ -19,6 +22,9 @@ export interface HlsSessionOptions {
   burnSubtitleIndex: number | null
   dir: string
   maxHeight: number
+  /** 'transcode' (default): fixed 6 s segments re-encoded. 'remux': video copied, cut at `remux.plan` keyframes. */
+  kind?: 'transcode' | 'remux'
+  remux?: { plan: RemuxPlan; audio: AudioMode }
   spawn?: SpawnFn
   pollMs?: number
   segmentTimeoutMs?: number
@@ -46,11 +52,15 @@ interface Run {
 }
 
 const SEGMENT_FILE = /^seg(\d+)\.ts$/
+const LIST_LINE = /^(seg(\d+)\.ts),/
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 export class HlsSession {
   readonly info: MediaInfo
+  readonly kind: 'transcode' | 'remux'
   private readonly opts: HlsSessionOptions
+  private readonly plan: RemuxPlan | null
+  private readonly count: number
   private readonly spawnFn: SpawnFn
   private readonly pollMs: number
   private readonly timeoutMs: number
@@ -68,6 +78,10 @@ export class HlsSession {
   constructor(opts: HlsSessionOptions) {
     this.opts = opts
     this.info = opts.info
+    this.kind = opts.kind ?? 'transcode'
+    if (this.kind === 'remux' && !opts.remux) throw new TranscodeError('Remux session needs a segment plan')
+    this.plan = this.kind === 'remux' ? opts.remux!.plan : null
+    this.count = this.plan ? this.plan.starts.length : segmentCount(this.info.duration)
     this.spawnFn = opts.spawn ?? ((cmd, args) => nodeSpawn(cmd, args, { stdio: ['ignore', 'ignore', 'pipe'] }))
     this.pollMs = opts.pollMs ?? 250
     this.timeoutMs = opts.segmentTimeoutMs ?? 90_000
@@ -77,7 +91,13 @@ export class HlsSession {
   }
 
   playlist(segmentUrl: (n: number) => string): string {
-    return buildVodPlaylist(this.info.duration, segmentUrl)
+    return this.plan ? buildPlanPlaylist(this.plan.starts, this.info.duration, segmentUrl) : buildVodPlaylist(this.info.duration, segmentUrl)
+  }
+
+  /** The segment whose span contains time t (seconds). */
+  segmentAt(t: number): number {
+    if (this.plan) return segmentAt(this.plan.starts, t)
+    return Math.min(this.count - 1, Math.max(0, Math.floor(t / SEGMENT_SECONDS)))
   }
 
   prewarm(segment: number): void {
@@ -89,7 +109,7 @@ export class HlsSession {
 
   async getSegment(n: number): Promise<string> {
     if (this.stopped) throw new TranscodeError('Playback session has ended')
-    if (!Number.isInteger(n) || n < 0 || n >= segmentCount(this.info.duration)) throw new TranscodeError(`Segment ${n} out of range`)
+    if (!Number.isInteger(n) || n < 0 || n >= this.count) throw new TranscodeError(`Segment ${n} out of range`)
     // "Latest request wins": each call gets an id; only the newest one is allowed to trigger
     // a restart. A stale call (superseded by a newer one) may still be served from a segment
     // that's already done, or keep waiting, but must not fight the newest call over ffmpeg.
@@ -163,17 +183,26 @@ export class HlsSession {
     }
   }
 
-  private scan(run: Run): void {
-    let files: string[]
+  /**
+   * Completed segments of a run. Transcode runs use `-hls_flags temp_file`, so a seg file exists
+   * only once complete. The remux segment muxer writes segN.ts in place, so completion is its
+   * appearance in the live CSV segment list instead.
+   */
+  private completed(run: Run): string[] {
     try {
-      files = fs.readdirSync(run.dir)
+      if (this.kind === 'transcode') return fs.readdirSync(run.dir).filter((f) => SEGMENT_FILE.test(f))
+      return fs
+        .readFileSync(path.join(run.dir, 'list.csv'), 'utf8')
+        .split('\n')
+        .flatMap((line) => LIST_LINE.exec(line)?.[1] ?? [])
     } catch {
-      return
+      return []
     }
-    for (const f of files) {
-      const m = SEGMENT_FILE.exec(f)
-      if (!m) continue
-      const n = Number(m[1])
+  }
+
+  private scan(run: Run): void {
+    for (const f of this.completed(run)) {
+      const n = Number(SEGMENT_FILE.exec(f)![1])
       if (!this.done.has(n)) {
         this.done.set(n, path.join(run.dir, f))
         this.crashes = 0
@@ -186,16 +215,28 @@ export class HlsSession {
     void this.killRun()
     const dir = path.join(this.opts.dir, `run-${segment}-${Date.now()}`)
     fs.mkdirSync(dir, { recursive: true })
-    const args = buildFfmpegArgs({
-      input: this.opts.input,
-      info: this.info,
-      startSegment: segment,
-      audioIndex: this.opts.audioIndex,
-      burnSubtitleIndex: this.opts.burnSubtitleIndex,
-      textSubtitleIndexes: this.info.subtitles.filter((s) => !s.external && s.kind === 'text').map((s) => s.index),
-      outDir: dir,
-      maxHeight: this.opts.maxHeight,
-    })
+    const textSubtitleIndexes = this.info.subtitles.filter((s) => !s.external && s.kind === 'text').map((s) => s.index)
+    const args = this.plan
+      ? buildRemuxArgs({
+          input: this.opts.input,
+          info: this.info,
+          plan: this.plan,
+          startSegment: segment,
+          audioIndex: this.opts.audioIndex,
+          audio: this.opts.remux!.audio,
+          textSubtitleIndexes,
+          outDir: dir,
+        })
+      : buildFfmpegArgs({
+          input: this.opts.input,
+          info: this.info,
+          startSegment: segment,
+          audioIndex: this.opts.audioIndex,
+          burnSubtitleIndex: this.opts.burnSubtitleIndex,
+          textSubtitleIndexes,
+          outDir: dir,
+          maxHeight: this.opts.maxHeight,
+        })
     const proc = this.spawnFn('ffmpeg', args)
     let resolveExit: () => void = () => {}
     const run: Run = {

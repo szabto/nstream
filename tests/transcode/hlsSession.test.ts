@@ -8,10 +8,18 @@ import { HlsSession } from '../../src/transcode/hlsSession.ts'
 import { probe } from '../../src/transcode/probe.ts'
 import type { MediaInfo } from '../../src/transcode/probe.ts'
 import { TranscodeError } from '../../src/errors.ts'
-import { hasFfmpeg, makeFixtureMkv, startTime } from '../helpers/media.ts'
+import { firstVideoPts, hasFfmpeg, makeFixtureMkv, makeKeyframeMkv, startTime } from '../helpers/media.ts'
+import { readMkvKeyframes } from '../../src/transcode/mkvCues.ts'
+import { planSegments, REMUX_TS_OFFSET } from '../../src/transcode/remuxArgs.ts'
+import type { RemuxPlan } from '../../src/transcode/remuxArgs.ts'
+import type { AudioMode } from '../../src/transcode/modes.ts'
+import { execFileSync } from 'node:child_process'
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ns-hls-'))
-const fakeInfo: MediaInfo = { duration: 60, video: { codec: 'h264', width: 1280, height: 720, hdr: false }, audio: [], subtitles: [] }
+const fakeInfo: MediaInfo = {
+  duration: 60, container: 'matroska', bitRate: null, startTime: 0,
+  video: { codec: 'h264', width: 1280, height: 720, hdr: false, bitDepth: 8, dvProfile: null, dvCompatId: null }, audio: [], subtitles: [],
+}
 
 describe.skipIf(!hasFfmpeg)('HlsSession with real ffmpeg', () => {
   let input: string
@@ -163,5 +171,156 @@ describe('HlsSession process control (fake ffmpeg)', () => {
     expect(fs.existsSync(file)).toBe(true)
     await s.stop()
     await p9.catch(() => {})
+  })
+})
+
+async function remuxPlanFor(file: string, info: MediaInfo): Promise<RemuxPlan> {
+  const buf = fs.readFileSync(file)
+  const kf = await readMkvKeyframes(async (o, l) => buf.subarray(o, o + l), buf.length)
+  expect(kf).not.toBeNull()
+  const keyframes = kf!.map((t) => t - info.startTime)
+  return { starts: planSegments(keyframes, info.duration), firstKeyframe: keyframes[0] }
+}
+
+const waitIdle = async (s: HlsSession) => {
+  for (let i = 0; i < 200 && s.status().encoding; i++) await new Promise((r) => setTimeout(r, 50))
+}
+
+describe.skipIf(!hasFfmpeg)('HlsSession remux with real ffmpeg', () => {
+  const cases: { name: string; make: () => string; audio: AudioMode }[] = [
+    { name: 'H.264 (B-frames) + AC3 → AAC', make: () => makeKeyframeMkv({ seconds: 40, gop: 55, withSubtitle: true }), audio: 'aac' },
+    { name: 'HEVC 10-bit + EAC3 copied', make: () => makeKeyframeMkv({ seconds: 40, gop: 60, video: 'hevc10', audio: 'eac3' }), audio: 'copy' },
+  ]
+
+  for (const c of cases) {
+    describe(c.name, () => {
+      let input: string
+      let info: MediaInfo
+      let plan: RemuxPlan
+      beforeAll(async () => {
+        input = c.make()
+        info = await probe(input)
+        plan = await remuxPlanFor(input, info)
+      }, 120_000)
+
+      const session = () => new HlsSession({
+        input, info, audioIndex: 0, burnSubtitleIndex: null, dir: tmp(), maxHeight: 2160, pollMs: 50,
+        kind: 'remux', remux: { plan, audio: c.audio },
+      })
+
+      it('plans keyframe-aligned segments and a matching playlist', () => {
+        expect(plan.starts.length).toBeGreaterThanOrEqual(5)
+        // Off the 6 s transcode grid, so a transcoding session could not pass the cut checks below.
+        expect(plan.starts.slice(1).some((t) => Math.abs(t / 6 - Math.round(t / 6)) > 0.01)).toBe(true)
+        const s = session()
+        const pl = s.playlist((n) => `seg/${n}.ts`)
+        expect(pl.match(/#EXTINF/g)).toHaveLength(plan.starts.length)
+        expect(s.segmentAt(plan.starts[2] + 0.01)).toBe(2)
+        void s.stop()
+      })
+
+      it('serves segment 0 from the first keyframe and cuts every segment at the planned keyframe', async () => {
+        const s = session()
+        const first = await s.getSegment(0)
+        expect(plan.firstKeyframe).toBeLessThan(0.2)
+        expect(Math.abs(firstVideoPts(first) - REMUX_TS_OFFSET - plan.firstKeyframe)).toBeLessThan(0.05)
+        await waitIdle(s)
+        for (let n = 1; n < plan.starts.length; n++) {
+          const f = await s.getSegment(n)
+          expect(Math.abs(firstVideoPts(f) - REMUX_TS_OFFSET - plan.starts[n])).toBeLessThan(0.05)
+        }
+        expect(s.status().startSegment).toBe(0)
+        await s.stop()
+      })
+
+      it('a restarted run at segment N starts at the planned keyframe; its later cuts match the plan', async () => {
+        const s = session()
+        const N = 3
+        const f = await s.getSegment(N)
+        expect(s.status().startSegment).toBe(N)
+        expect(Math.abs(firstVideoPts(f) - REMUX_TS_OFFSET - plan.starts[N])).toBeLessThan(0.05)
+        await waitIdle(s)
+        for (let n = N + 1; n < plan.starts.length; n++) {
+          const g = await s.getSegment(n)
+          expect(path.dirname(g)).toBe(path.dirname(f))
+          expect(Math.abs(firstVideoPts(g) - REMUX_TS_OFFSET - plan.starts[n])).toBeLessThan(0.05)
+        }
+        // Seeking back restarts at 0; segments from both runs decode back to back.
+        const zero = await s.getSegment(0)
+        expect(path.dirname(zero)).not.toBe(path.dirname(f))
+        await waitIdle(s)
+        const files = []
+        for (let n = 0; n < plan.starts.length; n++) files.push(await s.getSegment(n))
+        const out = execFileSync('ffmpeg', ['-v', 'error', '-i', `concat:${files.join('|')}`, '-f', 'null', '-'], { encoding: 'utf8' })
+        expect(out).toBe('')
+        await s.stop()
+      })
+
+      it('segments are MPEG-TS with the original video codec and the chosen audio codec', async () => {
+        const s = session()
+        const f = await s.getSegment(1)
+        const streams = execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_name,codec_type', '-show_entries', 'format=format_name', '-of', 'json', f], { encoding: 'utf8' })
+        const j = JSON.parse(streams)
+        expect(j.format.format_name).toBe('mpegts')
+        expect(j.streams.find((x: { codec_type: string }) => x.codec_type === 'video').codec_name).toBe(info.video.codec)
+        expect(j.streams.find((x: { codec_type: string }) => x.codec_type === 'audio').codec_name).toBe(c.audio === 'copy' ? info.audio[0].codec : c.audio)
+        await s.stop()
+      })
+    })
+  }
+
+  it('exposes embedded text subtitles from remux runs', async () => {
+    const input = makeKeyframeMkv({ seconds: 12, gop: 48, withSubtitle: true })
+    const info = await probe(input)
+    const plan = await remuxPlanFor(input, info)
+    const s = new HlsSession({ input, info, audioIndex: 0, burnSubtitleIndex: null, dir: tmp(), maxHeight: 2160, pollMs: 50, kind: 'remux', remux: { plan, audio: 'aac' } })
+    await s.getSegment(0)
+    await waitIdle(s)
+    expect(s.subtitleVtt(0)).toContain('Hello subtitle')
+    await s.stop()
+  })
+})
+
+describe('HlsSession remux process control (fake ffmpeg)', () => {
+  const plan: RemuxPlan = { starts: [0, 6, 12, 18, 24, 30, 36, 42, 48, 54], firstKeyframe: 0 }
+
+  it('a segment counts as done only once it is listed in list.csv', async () => {
+    let runDir = ''
+    let args: string[] = []
+    const s = new HlsSession({
+      input: 'x', info: fakeInfo, audioIndex: null, burnSubtitleIndex: null, dir: tmp(), maxHeight: 1080, pollMs: 20,
+      kind: 'remux', remux: { plan, audio: 'copy' },
+      spawn: (_cmd, a) => {
+        args = a
+        runDir = path.dirname(a[a.indexOf('-segment_list') + 1])
+        return spawn('sleep', ['30'])
+      },
+    })
+    const p = s.getSegment(2)
+    await new Promise((r) => setTimeout(r, 40))
+    expect(args[args.indexOf('-segment_start_number') + 1]).toBe('2')
+    fs.writeFileSync(path.join(runDir, 'seg2.ts'), 'partial')
+    await new Promise((r) => setTimeout(r, 60))
+    expect(s.status().segmentsDone).toBe(0)
+    fs.writeFileSync(path.join(runDir, 'list.csv'), 'seg2.ts,0.000000,17.999000\n')
+    expect(await p).toBe(path.join(runDir, 'seg2.ts'))
+    expect(s.status()).toMatchObject({ segmentsDone: 1, highestDone: 2, startSegment: 2 })
+    await s.stop()
+  })
+
+  it('uses the plan for segment count, playlist and segmentAt', async () => {
+    const s = new HlsSession({ input: 'x', info: fakeInfo, audioIndex: null, burnSubtitleIndex: null, dir: tmp(), maxHeight: 1080, kind: 'remux', remux: { plan: { starts: [0, 7.5, 15], firstKeyframe: 0 }, audio: 'copy' }, spawn: () => spawn('sleep', ['30']) })
+    expect(s.playlist((n) => `${n}.ts`)).toContain('#EXTINF:45.000,\n2.ts')
+    expect(s.segmentAt(14.9)).toBe(1)
+    await expect(s.getSegment(3)).rejects.toThrow(/out of range/)
+    await s.stop()
+  })
+
+  it('transcode sessions map time to 6 s segments', async () => {
+    const s = new HlsSession({ input: 'x', info: fakeInfo, audioIndex: null, burnSubtitleIndex: null, dir: tmp(), maxHeight: 1080, spawn: () => spawn('sleep', ['30']) })
+    expect(s.kind).toBe('transcode')
+    expect(s.segmentAt(13)).toBe(2)
+    expect(s.segmentAt(1e6)).toBe(9)
+    await s.stop()
   })
 })

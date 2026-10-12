@@ -3,7 +3,7 @@ import { langMatches, pickAudio } from '../../src/transcode/tracks.ts'
 import type { AudioTrack } from '../../src/transcode/probe.ts'
 
 const t = (index: number, lang: string | null, isDefault = false, title: string | null = null): AudioTrack =>
-  ({ index, lang, codec: 'ac3', channels: 6, title, isDefault })
+  ({ index, lang, codec: 'ac3', profile: null, channels: 6, title, isDefault })
 
 describe('tracks', () => {
   it('langMatches understands ISO 639-1/2 and names', () => {
