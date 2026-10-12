@@ -6,6 +6,18 @@ const FOCUSABLE_SELECTOR = 'a[href], button:not([disabled]), input, select, [dat
 
 const DIR_KEYS: Record<string, Dir> = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' }
 
+/**
+ * Maps a keydown event to a direction, or null if it's not an arrow key or was already
+ * consumed by another handler (e.g. Player.tsx calling preventDefault() to seek, or to open
+ * the controls, while nothing inside the controls bar has focus — see player/keys.ts). Pulled
+ * out as a pure function so this "skip keys someone else already handled" rule is unit-testable
+ * without a DOM harness, which the rest of this DOM-traversal-heavy hook would need.
+ */
+export function dirForEvent(e: Pick<KeyboardEvent, 'key' | 'defaultPrevented'>): Dir | null {
+  if (e.defaultPrevented) return null
+  return DIR_KEYS[e.key] ?? null
+}
+
 function rectOf(el: Element): Rect {
   const r = el.getBoundingClientRect()
   return { x: r.left, y: r.top, w: r.width, h: r.height }
@@ -42,12 +54,14 @@ function caretBlocksNav(el: HTMLElement, dir: Dir): boolean {
  * Global arrow-key (remote D-pad) navigation between focusable elements. Mount once near the
  * app root. Leaves normal caret movement inside text inputs alone — it only takes over
  * left/right when the caret is already at that edge of the field — and never touches mouse
- * interaction, since it only reacts to keydown.
+ * interaction, since it only reacts to keydown. Also backs off entirely for any arrow key a
+ * capture-phase handler earlier in the dispatch (e.g. Player.tsx seeking) already consumed via
+ * preventDefault(), via `dirForEvent`.
  */
 export function useSpatialNav(): void {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const dir = DIR_KEYS[e.key]
+      const dir = dirForEvent(e)
       if (!dir) return
       const active = document.activeElement as HTMLElement | null
 

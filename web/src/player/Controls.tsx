@@ -78,7 +78,7 @@ export function Controls(p: Props) {
           <input type="range" min={0} max={p.duration} step={1} value={time} aria-label="Seek" onChange={(e) => seek(Number(e.target.value))} />
         </div>
         <div className="controls__row">
-          <button className="icon-btn" onClick={() => (paused ? v().play() : v().pause())} aria-label={paused ? 'Play' : 'Pause'}>{paused ? '▶' : '❚❚'}</button>
+          <button className="icon-btn" data-play-pause onClick={() => (paused ? v().play() : v().pause())} aria-label={paused ? 'Play' : 'Pause'}>{paused ? '▶' : '❚❚'}</button>
           <button className="icon-btn" onClick={() => seek(time - 10)} aria-label="Back 10 seconds">↺10</button>
           <button className="icon-btn" onClick={() => seek(time + 10)} aria-label="Forward 10 seconds">10↻</button>
           <button className="icon-btn" onClick={() => { v().muted = !muted }} aria-label="Mute">{muted || volume === 0 ? '🔇' : '🔊'}</button>

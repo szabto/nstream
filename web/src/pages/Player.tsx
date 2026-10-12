@@ -8,6 +8,7 @@ import { formatSpeed } from '../format.ts'
 import { keyAction } from '../nav/tvKeys.ts'
 import { Controls } from '../player/Controls.tsx'
 import type { Panel } from '../player/Controls.tsx'
+import { playerArrowAction } from '../player/keys.ts'
 import { SubtitleFeeder } from '../player/subtitles.ts'
 
 const HLS_CONFIG = {
@@ -189,52 +190,75 @@ export function Player() {
 
   const back = () => navigate(`/movie/${tmdbId}`)
 
-  // Capture phase: must run before the app-level global Back handler (see App.tsx), which only
-  // navigates/exits when this handler did NOT call preventDefault — e.g. because it closed an
-  // open panel first, per the Back-key precedence rule.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const v = videoRef.current
-      if (!v) return
-      const action = keyAction(e)
-
-      if (action === 'back') {
-        if (panel) { setPanel(null); e.preventDefault(); return }
-        if (document.fullscreenElement) { void document.exitFullscreen(); e.preventDefault(); return }
-        return // let the app-level handler take it from here (history back, or exit on Tizen)
-      }
-
-      if ((e.target as HTMLElement).tagName === 'INPUT') return
-
-      if (action) {
-        e.preventDefault()
-        poke()
-        if (action === 'playpause') { if (v.paused) void v.play(); else v.pause() }
-        else if (action === 'play') void v.play()
-        else if (action === 'pause') v.pause()
-        else if (action === 'stop') back()
-        else if (action === 'ff') v.currentTime = v.currentTime + 10
-        else if (action === 'rew') v.currentTime = Math.max(0, v.currentTime - 10)
-        else if (action === 'red') setPanel((cur) => (cur === 'tracks' ? null : 'tracks'))
-        else if (action === 'green') setPanel((cur) => (cur === 'quality' ? null : 'quality'))
-        return
-      }
-
-      if (e.key === ' ') { e.preventDefault(); poke(); if (v.paused) void v.play(); else v.pause() }
-      else if (e.key === 'ArrowLeft') { poke(); v.currentTime = Math.max(0, v.currentTime - 10) }
-      else if (e.key === 'ArrowRight') { poke(); v.currentTime = v.currentTime + 10 }
-      else if (e.key === 'f') toggleFullscreen()
-      else if (e.key === 'm') v.muted = !v.muted
-    }
-    window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
-  })
+  const focusPlayPause = () => shellRef.current?.querySelector<HTMLElement>('[data-play-pause]')?.focus()
 
   const poke = () => {
     setControlsVisible(true)
     if (hideTimer.current) clearTimeout(hideTimer.current)
-    hideTimer.current = setTimeout(() => setControlsVisible(false), 3000)
+    hideTimer.current = setTimeout(() => {
+      setControlsVisible(false)
+      // Once the controls auto-hide, drop focus out of them so the next Left/Right seeks again
+      // instead of being swallowed by spatial navigation inside a now-invisible controls bar.
+      const active = document.activeElement as HTMLElement | null
+      if (active?.closest('.controls')) active.blur()
+    }, 3000)
   }
+
+  // Capture phase: must run before the app-level global Back handler (see App.tsx) and before
+  // useSpatialNav's window listener (nav/useSpatialNav.ts), both of which only act on a key this
+  // handler did NOT already consume via preventDefault — e.g. because it closed an open panel,
+  // or because it seeked/opened the controls (see player/keys.ts for the seek-vs-spatial-nav
+  // decision). The handler body lives in a ref, reassigned every render so it always closes
+  // over the latest state (panel, etc.), while the actual addEventListener/removeEventListener
+  // below only runs once — attaching/detaching the real DOM listener on every render was
+  // needlessly expensive and not what we want here.
+  const onKeyRef = useRef<(e: KeyboardEvent) => void>(() => {})
+  onKeyRef.current = (e: KeyboardEvent) => {
+    const v = videoRef.current
+    if (!v) return
+    const action = keyAction(e)
+
+    if (action === 'back') {
+      if (panel) { setPanel(null); e.preventDefault(); return }
+      if (document.fullscreenElement) { void document.exitFullscreen(); e.preventDefault(); return }
+      return // let the app-level handler take it from here (history back, or exit on Tizen)
+    }
+
+    if ((e.target as HTMLElement).tagName === 'INPUT') return
+
+    if (action) {
+      e.preventDefault()
+      poke()
+      if (action === 'playpause') { if (v.paused) void v.play(); else v.pause() }
+      else if (action === 'play') void v.play()
+      else if (action === 'pause') v.pause()
+      else if (action === 'stop') back()
+      else if (action === 'ff') v.currentTime = v.currentTime + 10
+      else if (action === 'rew') v.currentTime = Math.max(0, v.currentTime - 10)
+      else if (action === 'red') setPanel((cur) => (cur === 'tracks' ? null : 'tracks'))
+      else if (action === 'green') setPanel((cur) => (cur === 'quality' ? null : 'quality'))
+      return
+    }
+
+    if (e.key === ' ') { e.preventDefault(); poke(); if (v.paused) void v.play(); else v.pause() }
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      const focusInControls = !!document.activeElement?.closest('.controls')
+      const arrow = playerArrowAction(e.key, focusInControls)
+      if (arrow === 'seek-back') { e.preventDefault(); e.stopPropagation(); poke(); v.currentTime = Math.max(0, v.currentTime - 10) }
+      else if (arrow === 'seek-fwd') { e.preventDefault(); e.stopPropagation(); poke(); v.currentTime = v.currentTime + 10 }
+      else if (arrow === 'show-controls') { e.preventDefault(); e.stopPropagation(); poke(); focusPlayPause() }
+      // arrow === null (focus is already inside the controls bar or an open panel): leave the
+      // event alone — useSpatialNav handles moving focus between controls/panel items instead.
+    }
+    else if (e.key === 'f') toggleFullscreen()
+    else if (e.key === 'm') v.muted = !v.muted
+  }
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => onKeyRef.current(e)
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [])
 
   const stalledNoPeers = buffering && bufferingSince !== null && Date.now() - bufferingSince > 30_000 && (status?.peers ?? 0) === 0
 
