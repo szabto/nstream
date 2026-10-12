@@ -62,7 +62,8 @@ export function videoMedia(v: HTMLVideoElement): MediaControl {
  * adapter are announced directly, buffering/time/end come from the AVPlay listener, and a light
  * poll keeps the clock moving while anyone is subscribed.
  */
-export function avMedia(p: AvPlayer, opts: { onError?: (message: string) => void; pollMs?: number } = {}): MediaControl {
+/** `onSeekError` gets a failed seek's message — a transient notice, never a fatal error: playback continues. */
+export function avMedia(p: AvPlayer, opts: { onSeekError?: (message: string) => void; pollMs?: number } = {}): MediaControl {
   const subs = new Set<(ev: MediaEvent) => void>()
   let timer: ReturnType<typeof setInterval> | null = null
   const emit = (ev: MediaEvent) => subs.forEach((cb) => { try { cb(ev) } catch { /* isolate subscribers */ } })
@@ -82,7 +83,7 @@ export function avMedia(p: AvPlayer, opts: { onError?: (message: string) => void
     seek: (t) => {
       p.seek(Math.max(0, t)).catch((e: unknown) => {
         if (e instanceof Error && (e as { aborted?: boolean }).aborted) return
-        opts.onError?.(e instanceof Error ? e.message : String(e))
+        opts.onSeekError?.(e instanceof Error ? e.message : String(e))
       })
       emit('time')
     },

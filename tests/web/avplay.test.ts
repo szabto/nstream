@@ -81,6 +81,8 @@ class FakeAvPlay implements AvPlayApi {
   setDisplayRect(x: number, y: number, w: number, h: number) { this.calls.push(`rect:${x},${y},${w},${h}`) }
   setDisplayMethod(m: string) { this.calls.push(`method:${m}`) }
   setStreamingProperty(k: string, v: string) { this.calls.push(`prop:${k}=${v}`); this.need('IDLE') }
+  setTimeoutForBuffering(sec: number) { this.calls.push(`bufTimeout:${sec}`) }
+  setBufferingParam(option: string, _unit: string, amount: number) { this.calls.push(`bufParam:${option}=${amount}`); this.need('IDLE') }
   suspend() { this.calls.push('suspend') }
   restore() { this.calls.push('restore') }
 }
@@ -95,7 +97,10 @@ describe('open', () => {
     const p = createAvPlayer(null, av)
     await p.open('http://mac:8080/stream/s/file')
     expect(av.url).toBe('http://mac:8080/stream/s/file')
-    expect(av.calls).toEqual(['open', 'rect:0,0,1920,1080', 'method:PLAYER_DISPLAY_MODE_LETTER_BOX', 'prop:SET_MODE_4K=TRUE', 'prepareAsync', 'play'])
+    expect(av.calls).toEqual([
+      'open', 'rect:0,0,1920,1080', 'method:PLAYER_DISPLAY_MODE_LETTER_BOX', 'prop:SET_MODE_4K=TRUE',
+      'bufTimeout:30', 'bufParam:PLAYER_BUFFER_FOR_PLAY=5', 'bufParam:PLAYER_BUFFER_FOR_RESUME=10', 'prepareAsync', 'play',
+    ])
     expect(av.listener).not.toBeNull()
     expect(av.state).toBe('PLAYING')
     expect(p.paused()).toBe(false)
@@ -325,5 +330,82 @@ describe('events', () => {
     p.onBuffering(() => { throw new Error('boom') })
     await p.open('u')
     expect(() => av.listener!.onbufferingstart!()).not.toThrow()
+  })
+})
+
+describe('fix round 1: errors never outlive their stream; seek guards; calibration window', () => {
+  it('ignores listener onerror while open() is in flight (the open rejection reports it instead)', async () => {
+    const errors: string[] = []
+    const p = createAvPlayer(null, av)
+    p.onError((m) => errors.push(m))
+    const prepare = av.prepareAsync.bind(av)
+    av.prepareAsync = (ok, err) => {
+      prepare(ok, err)
+      av.listener!.onerror!('PLAYER_ERROR_NOT_SUPPORTED_FILE')
+    }
+    av.prepareFails = 'nope'
+    await expect(p.open('u')).rejects.toBeInstanceOf(AvPlayError)
+    expect(errors).toEqual([])
+  })
+
+  it('drops events from a listener whose stream was closed or replaced', async () => {
+    const log: string[] = []
+    const p = createAvPlayer(null, av)
+    p.onError((m) => log.push(`err:${m}`))
+    p.onEnded(() => log.push('ended'))
+    p.onBuffering((b) => log.push(`buf:${b}`))
+    await p.open('a')
+    const stale = av.listener!
+    await p.open('b')
+    stale.onerror!('PLAYER_ERROR_CONNECTION_FAILED')
+    stale.onstreamcompleted!()
+    stale.onbufferingstart!()
+    expect(log).toEqual([])
+    const current = av.listener!
+    p.close()
+    current.onerror!('PLAYER_ERROR_CONNECTION_FAILED')
+    expect(log).toEqual([])
+  })
+
+  it('an onerror during playback of the current stream is still reported', async () => {
+    const errors: string[] = []
+    const p = createAvPlayer(null, av)
+    p.onError((m) => errors.push(m))
+    await p.open('u')
+    av.listener!.onerror!('PLAYER_ERROR_CONNECTION_FAILED')
+    expect(errors).toHaveLength(1)
+  })
+
+  it('seek is a no-op before the stream is prepared or while open() is in flight', async () => {
+    const p = createAvPlayer(null, av)
+    await p.seek(30)
+    expect(av.calls.filter((c) => c.startsWith('seekTo'))).toEqual([])
+    const opening = p.open('u')
+    await p.seek(40)
+    await opening
+    expect(av.calls.filter((c) => c.startsWith('seekTo'))).toEqual([])
+  })
+
+  it('seek clamps to one second before the end', async () => {
+    const p = createAvPlayer(null, av)
+    await p.open('u')
+    await p.seek(9999)
+    expect(av.calls).toContain('seekTo:7199000')
+  })
+
+  it('a first play-time report more than ~1 s after play() does not calibrate', async () => {
+    let t = 0
+    const p = createAvPlayer(null, av, { now: () => t })
+    await p.open('hls', { timeOffset: 2 })
+    t = 2500
+    av.listener!.oncurrentplaytime!(2100)
+    expect(p.timeCorrection()).toBe(0)
+  })
+
+  it('configures generous buffering for slow torrent starts', async () => {
+    await createAvPlayer(null, av).open('u')
+    expect(av.calls).toContain('bufTimeout:30')
+    expect(av.calls).toContain('bufParam:PLAYER_BUFFER_FOR_PLAY=5')
+    expect(av.calls).toContain('bufParam:PLAYER_BUFFER_FOR_RESUME=10')
   })
 })

@@ -51,6 +51,8 @@ export interface AvPlayApi {
   setDisplayMethod?(method: string): void
   setStreamingProperty?(key: string, value: string): void
   setSilentSubtitle?(on: boolean): void
+  setTimeoutForBuffering?(seconds: number): void
+  setBufferingParam?(option: string, unit: string, amount: number): void
   suspend?(): void
   restore?(): void
 }
@@ -123,6 +125,22 @@ export interface AvPlayer {
 
 const FULL_SCREEN = [0, 0, 1920, 1080] as const // AVPlay's rect is always in 1920×1080 space
 
+/*
+ * Buffering for torrent-backed streams, whose first bytes (and bytes after a seek) can take many
+ * seconds to arrive. setTimeoutForBuffering: seconds after which AVPlay ends a buffering phase
+ * (onbufferingcomplete) regardless of progress — longer than Samsung's 3–10 s suggestion so a slow
+ * piece doesn't resume into an immediate stall. setBufferingParam: seconds of media buffered
+ * before playback starts / resumes after a stall (Samsung minimum 4). AVPlay has no prepare /
+ * connection timeout to configure.
+ */
+export const BUFFERING_TIMEOUT_S = 30
+export const BUFFER_FOR_PLAY_S = 5
+export const BUFFER_FOR_RESUME_S = 10
+/** A raw-PTS calibration sample only counts if it arrives this soon after play(). */
+const CALIBRATION_WINDOW_MS = 1000
+
+const SEEKABLE = new Set(['READY', 'PLAYING', 'PAUSED'])
+
 /** Readable text for a WebAPIException / error callback argument / onerror type string. */
 export function describeAvError(e: unknown): string {
   if (typeof e === 'string') return e
@@ -172,8 +190,9 @@ function cleanSubtitle(text: string): string {
  *   AVPlay draws into the full screen regardless, so it is only a presence requirement here).
  * @param api `webapis.avplay` (injected for tests).
  */
-export function createAvPlayer(el: HTMLElement | null, api: AvPlayApi | null = getAvPlay()): AvPlayer {
+export function createAvPlayer(el: HTMLElement | null, api: AvPlayApi | null = getAvPlay(), deps: { now?: () => number } = {}): AvPlayer {
   void el
+  const now = deps.now ?? Date.now
   if (!api) throw new AvPlayError('The TV player (webapis.avplay) is not available')
   const av = api
 
@@ -181,7 +200,9 @@ export function createAvPlayer(el: HTMLElement | null, api: AvPlayApi | null = g
   let abortOpen: (() => void) | null = null
   let correction = 0
   /** When starting a remux stream at 0, the first time report reveals raw-PTS reporting. */
-  let calibrate: { offset: number } | null = null
+  let calibrate: { offset: number; playAt: number } | null = null
+  /** True while open() runs: its own rejection reports failures, so listener errors are noise. */
+  let opening = false
   let seekTarget: number | null = null // latest requested, not yet issued
   let seekShown: number | null = null // what currentTime() shows while seeks are in flight
   let seekChain: Promise<void> | null = null
@@ -236,23 +257,33 @@ export function createAvPlayer(el: HTMLElement | null, api: AvPlayApi | null = g
       }
     })
 
-  const listener: AvPlayListener = {
-    onbufferingstart: () => emit(cbs.buffering, true),
-    onbufferingcomplete: () => emit(cbs.buffering, false),
-    oncurrentplaytime: (ms) => {
-      if (calibrate) {
-        const raw = ms / 1000
-        if (raw >= calibrate.offset - 0.5 && raw <= calibrate.offset + 1) correction = calibrate.offset
-        calibrate = null
-      }
-      emit(cbs.time, Math.max(0, ms / 1000 - correction))
-    },
-    onstreamcompleted: () => emit(cbs.ended),
-    onerror: (type) => emit(cbs.error, playbackErrorText(String(type))),
-    onsubtitlechange: (durationMs, text) => {
-      const t = typeof text === 'string' ? cleanSubtitle(text) : ''
-      emit(cbs.subtitle, t || null, Number(durationMs) || 0)
-    },
+  /**
+   * One listener per open(): events from a stream that was since closed or replaced (AVPlay can
+   * still deliver queued callbacks) are dropped instead of surfacing over the current stream.
+   */
+  const makeListener = (gen: number): AvPlayListener => {
+    const live = () => gen === generation
+    return {
+      onbufferingstart: () => { if (live()) emit(cbs.buffering, true) },
+      onbufferingcomplete: () => { if (live()) emit(cbs.buffering, false) },
+      oncurrentplaytime: (ms) => {
+        if (!live()) return
+        if (calibrate && calibrate.playAt >= 0) {
+          const raw = ms / 1000
+          const inWindow = now() - calibrate.playAt <= CALIBRATION_WINDOW_MS
+          if (inWindow && raw >= calibrate.offset - 0.5 && raw <= calibrate.offset + 1) correction = calibrate.offset
+          calibrate = null
+        }
+        emit(cbs.time, Math.max(0, ms / 1000 - correction))
+      },
+      onstreamcompleted: () => { if (live()) emit(cbs.ended) },
+      onerror: (type) => { if (live() && !opening) emit(cbs.error, playbackErrorText(String(type))) },
+      onsubtitlechange: (durationMs, text) => {
+        if (!live()) return
+        const t = typeof text === 'string' ? cleanSubtitle(text) : ''
+        emit(cbs.subtitle, t || null, Number(durationMs) || 0)
+      },
+    }
   }
 
   const teardown = () => {
@@ -261,53 +292,66 @@ export function createAvPlayer(el: HTMLElement | null, api: AvPlayApi | null = g
     tryCall(() => av.close())
   }
 
+  const openStream = async (gen: number, url: string, opts: AvOpenOptions): Promise<void> => {
+    correction = 0
+    calibrate = null
+    seekTarget = null
+    seekShown = null
+    seekChain = null
+    const offset = opts.timeOffset ?? 0
+    const startAt = Math.max(0, opts.startAt ?? 0)
+    const check = () => {
+      if (gen !== generation) throw new AvPlayError('Playback was closed', true)
+    }
+
+    teardown()
+    call('The TV player could not open the stream', () => av.open(url))
+    call('The TV player rejected the listener', () => av.setListener(makeListener(gen)))
+    call('The TV player could not set the video area', () => av.setDisplayRect(...FULL_SCREEN))
+    tryCall(() => av.setDisplayMethod?.('PLAYER_DISPLAY_MODE_LETTER_BOX'))
+    // Forces the UHD decoder; must be set in IDLE. Harmless for HD content on a 4K panel.
+    tryCall(() => av.setStreamingProperty?.('SET_MODE_4K', 'TRUE'))
+    tryCall(() => av.setTimeoutForBuffering?.(BUFFERING_TIMEOUT_S))
+    tryCall(() => av.setBufferingParam?.('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', BUFFER_FOR_PLAY_S))
+    tryCall(() => av.setBufferingParam?.('PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', BUFFER_FOR_RESUME_S))
+
+    await new Promise<void>((resolve, reject) => {
+      abortOpen = () => reject(new AvPlayError('Playback was closed', true))
+      try {
+        av.prepareAsync(() => resolve(), (e) => reject(new AvPlayError(`The TV player could not prepare the stream: ${describeAvError(e)}`)))
+      } catch (e) {
+        reject(new AvPlayError(`The TV player could not prepare the stream: ${describeAvError(e)}`))
+      }
+    }).finally(() => { abortOpen = null })
+    check()
+
+    if (offset > 0) {
+      // Remux HLS segments carry a constant timestamp offset. Players that anchor on the first
+      // fragment report 0 here; one that reports raw stream time shows the start PTS.
+      let raw = 0
+      try { raw = av.getCurrentTime() } catch { /* treat as 0 */ }
+      if (raw >= offset * 500) correction = offset
+      else if (startAt <= 0.5) calibrate = { offset, playAt: -1 } // armed once play() starts
+    }
+
+    if (startAt > 0) {
+      await rawSeek(startAt)
+      check()
+    }
+    call('The TV player could not start playback', () => av.play())
+    if (calibrate) calibrate.playAt = now()
+  }
+
   const player: AvPlayer = {
     async open(url, opts = {}) {
       abortOpen?.()
       const gen = ++generation
-      correction = 0
-      calibrate = null
-      seekTarget = null
-      seekShown = null
-      seekChain = null
-      const offset = opts.timeOffset ?? 0
-      const startAt = Math.max(0, opts.startAt ?? 0)
-      const check = () => {
-        if (gen !== generation) throw new AvPlayError('Playback was closed', true)
+      opening = true
+      try {
+        await openStream(gen, url, opts)
+      } finally {
+        if (gen === generation) opening = false
       }
-
-      teardown()
-      call('The TV player could not open the stream', () => av.open(url))
-      call('The TV player rejected the listener', () => av.setListener(listener))
-      call('The TV player could not set the video area', () => av.setDisplayRect(...FULL_SCREEN))
-      tryCall(() => av.setDisplayMethod?.('PLAYER_DISPLAY_MODE_LETTER_BOX'))
-      // Forces the UHD decoder; must be set in IDLE. Harmless for HD content on a 4K panel.
-      tryCall(() => av.setStreamingProperty?.('SET_MODE_4K', 'TRUE'))
-
-      await new Promise<void>((resolve, reject) => {
-        abortOpen = () => reject(new AvPlayError('Playback was closed', true))
-        try {
-          av.prepareAsync(() => resolve(), (e) => reject(new AvPlayError(`The TV player could not prepare the stream: ${describeAvError(e)}`)))
-        } catch (e) {
-          reject(new AvPlayError(`The TV player could not prepare the stream: ${describeAvError(e)}`))
-        }
-      }).finally(() => { abortOpen = null })
-      check()
-
-      if (offset > 0) {
-        // Remux HLS segments carry a constant timestamp offset. Players that anchor on the first
-        // fragment report 0 here; one that reports raw stream time shows the start PTS.
-        let raw = 0
-        try { raw = av.getCurrentTime() } catch { /* treat as 0 */ }
-        if (raw >= offset * 500) correction = offset
-        else if (startAt <= 0.5) calibrate = { offset }
-      }
-
-      if (startAt > 0) {
-        await rawSeek(startAt)
-        check()
-      }
-      call('The TV player could not start playback', () => av.play())
     },
 
     play() {
@@ -322,7 +366,10 @@ export function createAvPlayer(el: HTMLElement | null, api: AvPlayApi | null = g
     },
 
     seek(sec) {
-      const target = Math.max(0, sec)
+      // AVPlay rejects seekTo before it is prepared; open() positions the stream itself.
+      if (opening || !SEEKABLE.has(state())) return Promise.resolve()
+      const end = player.duration()
+      const target = Math.max(0, end > 1 ? Math.min(sec, end - 1) : sec)
       seekTarget = target
       seekShown = target
       if (!seekChain) {
@@ -411,6 +458,7 @@ export function createAvPlayer(el: HTMLElement | null, api: AvPlayApi | null = g
 
     close() {
       generation++
+      opening = false
       abortOpen?.()
       seekChain = null
       seekShown = null

@@ -120,16 +120,16 @@ describe('avMedia (AVPlay → player UI adapter)', () => {
     off()
   })
 
-  it('reports a failed seek through onError (but not an aborted one)', async () => {
+  it('reports a failed seek through onSeekError (but not an aborted one)', async () => {
     const errors: string[] = []
     const { p } = fakePlayer(Promise.reject(new AvPlayError('Seek failed: bad')))
-    avMedia(p, { onError: (m) => errors.push(m) }).seek(-3)
+    avMedia(p, { onSeekError: (m) => errors.push(m) }).seek(-3)
     expect((p.seek as unknown as ReturnType<typeof vi.fn>).mock.calls[0]).toEqual([0])
     await new Promise((r) => setTimeout(r, 0))
     expect(errors).toEqual(['Seek failed: bad'])
 
     const { p: p2 } = fakePlayer(Promise.reject(new AvPlayError('closed', true)))
-    avMedia(p2, { onError: (m) => errors.push(m) }).seek(5)
+    avMedia(p2, { onSeekError: (m) => errors.push(m) }).seek(5)
     await new Promise((r) => setTimeout(r, 0))
     expect(errors).toHaveLength(1)
   })

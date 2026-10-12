@@ -29,6 +29,8 @@ const DV81: Partial<VideoInfo> = { codec: 'hevc', bitDepth: 10, hdr: true, dvPro
 const DV82: Partial<VideoInfo> = { codec: 'hevc', bitDepth: 10, hdr: true, dvProfile: 8, dvCompatId: 2 }
 const DV7: Partial<VideoInfo> = { codec: 'hevc', bitDepth: 10, hdr: true, dvProfile: 7, dvCompatId: 6 }
 const VC1: Partial<VideoInfo> = { codec: 'vc1' }
+const AV1: Partial<VideoInfo> = { codec: 'av1' }
+const VP9: Partial<VideoInfo> = { codec: 'vp9' }
 
 function media(video: Partial<VideoInfo>, audioCodec: string | null, container = 'matroska'): MediaInfo {
   return {
@@ -92,6 +94,11 @@ const table: Row[] = [
   ['browser never direct-plays, even MP4 + AAC', H264, 'aac', 'mov', BROWSER, {}, { mode: 'remux', audio: 'copy' }],
   ['browser with no audio → remux', H264, null, 'matroska', BROWSER, {}, { mode: 'remux', audio: 'copy' }],
   ['opus is not copied into MPEG-TS even if decodable', H264, 'opus', 'matroska', BROWSER_OPUS, {}, { mode: 'remux', audio: 'aac' }],
+  // AV1 / VP9 cannot be stream-copied into MPEG-TS segments
+  ['tizen AV1 MKV + EAC3 → direct', AV1, 'eac3', 'matroska', TIZEN, {}, { mode: 'direct', audio: 'copy' }],
+  ['tizen AV1 + TrueHD → transcode, not remux', AV1, 'truehd', 'matroska', TIZEN, {}, { mode: 'transcode', audio: 'aac' }],
+  ['tizen VP9 + DTS → transcode, not remux', VP9, 'dts', 'matroska', TIZEN, {}, { mode: 'transcode', audio: 'aac' }],
+  ['tizen AV1 in an unsupported container → transcode', AV1, 'aac', 'avi', TIZEN, {}, { mode: 'transcode', audio: 'aac' }],
   // no keyframe index
   ['tizen TrueHD without keyframes → transcode', HEVC10_HDR, 'truehd', 'matroska', TIZEN, { keyframes: false }, { mode: 'transcode', audio: 'aac' }],
   ['browser without keyframes → transcode', H264, 'ac3', 'matroska', BROWSER, { keyframes: false }, { mode: 'transcode', audio: 'aac' }],
@@ -118,6 +125,7 @@ describe('choosePlayback', () => {
     expect(choosePlayback(media(H264, 'ac3'), BROWSER, { ...opts, hasKeyframes: false }).reason).toMatch(/keyframe/i)
     expect(choosePlayback(media(H264, 'ac3'), BROWSER, { ...opts, forceTranscode: true }).reason).toMatch(/forced/i)
     expect(choosePlayback(media(H264, 'ac3'), BROWSER, opts).reason).toMatch(/AAC/)
+    expect(choosePlayback(media(AV1, 'truehd'), TIZEN, opts).reason).toMatch(/av1.*MPEG-TS/i)
   })
 
   it('a non-existent audio index behaves like no audio', () => {

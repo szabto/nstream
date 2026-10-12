@@ -37,6 +37,9 @@ export const BROWSER_DEFAULT_CAPS: ClientCaps = { client: 'browser', video: ['h2
 /** Audio codecs that can be stream-copied into MPEG-TS segments and played back by hls.js / AVPlay. */
 const TS_COPYABLE_AUDIO = new Set(['aac', 'ac3', 'eac3', 'mp3', 'dts'])
 
+/** Video codecs that remux into MPEG-TS segments (and that hls.js / AVPlay play from TS); not AV1 / VP9. */
+const TS_COPYABLE_VIDEO = new Set(['h264', 'hevc'])
+
 /** ffprobe format_name first token → client container token. */
 const CONTAINER_TOKEN: Record<string, string> = { matroska: 'mkv', mov: 'mp4', mpegts: 'ts' }
 
@@ -82,6 +85,7 @@ export function choosePlayback(info: MediaInfo, caps: ClientCaps, opts: ChooseOp
   if (caps.client === 'tizen' && caps.containers.includes(container) && audioOk) {
     return { mode: 'direct', audio: 'copy', reason: 'Original file' }
   }
+  if (!TS_COPYABLE_VIDEO.has(info.video.codec)) return transcode(`Video ${info.video.codec} cannot be repackaged into MPEG-TS segments`)
   if (!opts.hasKeyframes) return transcode('No usable keyframe index for remuxing')
   if (!track || (audioOk && TS_COPYABLE_AUDIO.has(track.codec))) {
     return { mode: 'remux', audio: 'copy', reason: 'Original video and audio, repackaged' }

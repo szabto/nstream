@@ -97,10 +97,17 @@ export function Player() {
   const panelRef = useRef<Panel>(null)
   panelRef.current = panel
 
+  // Dedupes back-to-back reports of the same position (e.g. a <video> fires pause then ended).
+  const lastReport = useRef<{ sessionId: string; t: number; at: number } | null>(null)
   const report = useCallback(() => {
     const t = mediaRef.current?.time() ?? 0
     const s = sessionRef.current
-    if (s && t > 0) void api.reportProgress(s.sessionId, t, s.duration).catch(() => {})
+    if (!s || t <= 0) return
+    const last = lastReport.current
+    const at = Date.now()
+    if (last && last.sessionId === s.sessionId && Math.abs(last.t - t) < 0.5 && at - last.at < 2000) return
+    lastReport.current = { sessionId: s.sessionId, t, at }
+    void api.reportProgress(s.sessionId, t, s.duration).catch(() => {})
   }, [])
 
   const setActiveMedia = (m: MediaControl) => {
@@ -112,8 +119,9 @@ export function Player() {
   const avPlayer = (): AvPlayer => {
     if (avRef.current) return avRef.current
     const p = createAvPlayer(avObjRef.current)
+    // Only errors of the stream that is playing now reach here (the wrapper drops stale ones and
+    // those raised while open() is in flight — attachNative handles open failures itself).
     p.onError((msg) => setError(msg))
-    p.onEnded(() => report())
     p.onSubtitle((text, ms) => {
       if (!nativeSubRef.current) return
       if (nativeSubTimer.current) clearTimeout(nativeSubTimer.current)
@@ -121,7 +129,7 @@ export function Player() {
       if (text && ms > 0) nativeSubTimer.current = setTimeout(() => setSubText(''), ms)
     })
     avRef.current = p
-    avMediaRef.current = avMedia(p, { onError: (msg) => setError(msg) })
+    avMediaRef.current = avMedia(p, { onSeekError: (msg) => setNotice(msg) })
     return p
   }
 
@@ -167,6 +175,7 @@ export function Player() {
             try { p.selectAudio(avIndex) } catch (e) { setNotice(errorText(e)) }
           }
         }
+        setError(null)
         setBuffering(false)
         setBufferingSince(null)
         setNative({ direct, tracks, fallbackReason })
@@ -218,6 +227,9 @@ export function Player() {
     // start has already superseded it — is discarded instead of clobbering state. The server
     // serializes starts and ends the superseded session itself, so there's nothing to clean up here.
     const epoch = ++startEpoch.current
+    // The server ends the current session as soon as the new one starts; stop the native player
+    // now so the old stream can't fail (connection lost) over the new one. hls.js is swapped in attach().
+    avRef.current?.close()
     setError(null)
     setBuffering(true)
     setBufferingSince(Date.now())
@@ -535,6 +547,7 @@ export function Player() {
           <p>{error}</p>
           <div className="hero__actions">
             {session && <button className="btn btn--primary" onClick={() => void start({ torrentId: session.torrentId, audioIndex, subtitleId: session.burnedSubtitleId, startAt: now() })}>Resume</button>}
+            {session && engine === 'avplay' && <button className="btn" onClick={() => onForceTranscode(true)}>Play transcoded</button>}
             <button className="btn" onClick={back}>Choose another version</button>
           </div>
         </div>
