@@ -15,3 +15,14 @@ export function playerArrowAction(key: string, focusInControls: boolean): Player
   if (key === 'ArrowUp' || key === 'ArrowDown') return 'show-controls'
   return null
 }
+
+/**
+ * Whether the controls-auto-hide timer should blur the currently focused element. Never while a
+ * panel is open — the controls bar (which wraps any open panel) stays visibly shown the whole
+ * time a panel is open regardless of the hide timer, so blurring on timeout would silently drop
+ * focus out from under someone still browsing a panel with the remote, making the next
+ * arrow-key press seek/jump to play-pause instead of continuing to navigate the panel.
+ */
+export function shouldBlurOnHide(focusInControls: boolean, panelOpen: boolean): boolean {
+  return focusInControls && !panelOpen
+}

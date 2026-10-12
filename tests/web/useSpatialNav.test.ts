@@ -26,4 +26,19 @@ describe('dirForEvent', () => {
     expect(dirForEvent({ key: 'ArrowUp', defaultPrevented: true })).toBe(null)
     expect(dirForEvent({ key: 'ArrowDown', defaultPrevented: true })).toBe(null)
   })
+
+  it('leaves Left/Right to the browser when a range input (seek/volume slider) is focused', () => {
+    expect(dirForEvent({ key: 'ArrowLeft', defaultPrevented: false, targetIsRange: true })).toBe(null)
+    expect(dirForEvent({ key: 'ArrowRight', defaultPrevented: false, targetIsRange: true })).toBe(null)
+  })
+
+  it('still navigates Up/Down away from a focused range input', () => {
+    expect(dirForEvent({ key: 'ArrowUp', defaultPrevented: false, targetIsRange: true })).toBe('up')
+    expect(dirForEvent({ key: 'ArrowDown', defaultPrevented: false, targetIsRange: true })).toBe('down')
+  })
+
+  it('navigates normally when targetIsRange is omitted or false', () => {
+    expect(dirForEvent({ key: 'ArrowLeft', defaultPrevented: false })).toBe('left')
+    expect(dirForEvent({ key: 'ArrowRight', defaultPrevented: false, targetIsRange: false })).toBe('right')
+  })
 })

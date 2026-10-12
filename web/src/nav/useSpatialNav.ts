@@ -7,15 +7,23 @@ const FOCUSABLE_SELECTOR = 'a[href], button:not([disabled]), input, select, [dat
 const DIR_KEYS: Record<string, Dir> = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' }
 
 /**
- * Maps a keydown event to a direction, or null if it's not an arrow key or was already
- * consumed by another handler (e.g. Player.tsx calling preventDefault() to seek, or to open
- * the controls, while nothing inside the controls bar has focus — see player/keys.ts). Pulled
- * out as a pure function so this "skip keys someone else already handled" rule is unit-testable
- * without a DOM harness, which the rest of this DOM-traversal-heavy hook would need.
+ * Maps a keydown event to a direction, or null if:
+ * - it's not an arrow key;
+ * - it was already consumed by another handler (e.g. Player.tsx calling preventDefault() to
+ *   seek, or to open the controls, while nothing inside the controls bar has focus — see
+ *   player/keys.ts);
+ * - it's Left/Right while a `<input type="range">` (seek/volume slider) has focus — the
+ *   browser's native "step the slider value" behaviour owns those, so spatial nav backs off
+ *   (Up/Down still navigate away from the slider as normal).
+ * Pulled out as a pure function so this "whose key is this" rule is unit-testable without a DOM
+ * harness, which the rest of this DOM-traversal-heavy hook would need.
  */
-export function dirForEvent(e: Pick<KeyboardEvent, 'key' | 'defaultPrevented'>): Dir | null {
+export function dirForEvent(e: Pick<KeyboardEvent, 'key' | 'defaultPrevented'> & { targetIsRange?: boolean }): Dir | null {
   if (e.defaultPrevented) return null
-  return DIR_KEYS[e.key] ?? null
+  const dir = DIR_KEYS[e.key] ?? null
+  if (!dir) return null
+  if (e.targetIsRange && (dir === 'left' || dir === 'right')) return null
+  return dir
 }
 
 function rectOf(el: Element): Rect {
@@ -61,9 +69,10 @@ function caretBlocksNav(el: HTMLElement, dir: Dir): boolean {
 export function useSpatialNav(): void {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const dir = dirForEvent(e)
-      if (!dir) return
       const active = document.activeElement as HTMLElement | null
+      const targetIsRange = active?.tagName === 'INPUT' && (active as HTMLInputElement).type === 'range'
+      const dir = dirForEvent({ key: e.key, defaultPrevented: e.defaultPrevented, targetIsRange })
+      if (!dir) return
 
       if (active && isTextualField(active) && (dir === 'left' || dir === 'right') && caretBlocksNav(active, dir)) {
         return // let the caret move within the field

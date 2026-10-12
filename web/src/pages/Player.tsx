@@ -8,7 +8,7 @@ import { formatSpeed } from '../format.ts'
 import { keyAction } from '../nav/tvKeys.ts'
 import { Controls } from '../player/Controls.tsx'
 import type { Panel } from '../player/Controls.tsx'
-import { playerArrowAction } from '../player/keys.ts'
+import { playerArrowAction, shouldBlurOnHide } from '../player/keys.ts'
 import { SubtitleFeeder } from '../player/subtitles.ts'
 
 const HLS_CONFIG = {
@@ -52,6 +52,10 @@ export function Player() {
   const [panel, setPanel] = useState<Panel>(null)
   const [controlsVisible, setControlsVisible] = useState(true)
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // Read by the hide-timer callback below, which fires asynchronously and must see whichever
+  // panel is open *then*, not whatever `panel` happened to be when the timer was scheduled.
+  const panelRef = useRef<Panel>(null)
+  panelRef.current = panel
 
   const report = useCallback(() => {
     const v = videoRef.current
@@ -196,11 +200,16 @@ export function Player() {
     setControlsVisible(true)
     if (hideTimer.current) clearTimeout(hideTimer.current)
     hideTimer.current = setTimeout(() => {
+      // Never hide (or blur out of) the controls while a panel is open — the controls bar
+      // (which wraps any open panel) stays visibly shown regardless, so hiding here would just
+      // desync `controlsVisible` from reality, and blurring would drop focus out from under
+      // someone still browsing the panel with the remote.
+      if (panelRef.current) return
       setControlsVisible(false)
       // Once the controls auto-hide, drop focus out of them so the next Left/Right seeks again
       // instead of being swallowed by spatial navigation inside a now-invisible controls bar.
       const active = document.activeElement as HTMLElement | null
-      if (active?.closest('.controls')) active.blur()
+      if (shouldBlurOnHide(!!active?.closest('.controls'), !!panelRef.current)) active?.blur()
     }, 3000)
   }
 
@@ -214,6 +223,11 @@ export function Player() {
   // needlessly expensive and not what we want here.
   const onKeyRef = useRef<(e: KeyboardEvent) => void>(() => {})
   onKeyRef.current = (e: KeyboardEvent) => {
+    // Any key seen while the player is mounted counts as activity, including arrows that end up
+    // left entirely to spatial navigation below (e.g. browsing a panel with the remote) — so
+    // active use never trips the controls' auto-hide timer.
+    poke()
+
     const v = videoRef.current
     if (!v) return
     const action = keyAction(e)
@@ -228,7 +242,6 @@ export function Player() {
 
     if (action) {
       e.preventDefault()
-      poke()
       if (action === 'playpause') { if (v.paused) void v.play(); else v.pause() }
       else if (action === 'play') void v.play()
       else if (action === 'pause') v.pause()
@@ -240,13 +253,13 @@ export function Player() {
       return
     }
 
-    if (e.key === ' ') { e.preventDefault(); poke(); if (v.paused) void v.play(); else v.pause() }
+    if (e.key === ' ') { e.preventDefault(); if (v.paused) void v.play(); else v.pause() }
     else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
       const focusInControls = !!document.activeElement?.closest('.controls')
       const arrow = playerArrowAction(e.key, focusInControls)
-      if (arrow === 'seek-back') { e.preventDefault(); e.stopPropagation(); poke(); v.currentTime = Math.max(0, v.currentTime - 10) }
-      else if (arrow === 'seek-fwd') { e.preventDefault(); e.stopPropagation(); poke(); v.currentTime = v.currentTime + 10 }
-      else if (arrow === 'show-controls') { e.preventDefault(); e.stopPropagation(); poke(); focusPlayPause() }
+      if (arrow === 'seek-back') { e.preventDefault(); e.stopPropagation(); v.currentTime = Math.max(0, v.currentTime - 10) }
+      else if (arrow === 'seek-fwd') { e.preventDefault(); e.stopPropagation(); v.currentTime = v.currentTime + 10 }
+      else if (arrow === 'show-controls') { e.preventDefault(); e.stopPropagation(); focusPlayPause() }
       // arrow === null (focus is already inside the controls bar or an open panel): leave the
       // event alone — useSpatialNav handles moving focus between controls/panel items instead.
     }
