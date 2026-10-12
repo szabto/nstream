@@ -10,7 +10,19 @@
   --warn: #e5a50a;
   --radius: 6px;
   --gutter: clamp(16px, 4vw, 56px);
+  /* Motion timings — overridden under body.tv (10-foot remote UI gets slightly slower, calmer
+     motion) and collapsed to near-zero under prefers-reduced-motion below. */
+  --motion-fast: .2s;
+  --motion-med: .25s;
+  --motion-slow: .6s;
+  --motion-kenburns: 20s;
   color-scheme: dark;
+}
+body.tv {
+  --motion-fast: .28s;
+  --motion-med: .32s;
+  --motion-slow: .7s;
+  --motion-kenburns: 26s;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--text); font-family: Inter, system-ui, -apple-system, sans-serif; }
@@ -21,9 +33,27 @@ button { font: inherit; color: inherit; }
 /* Remote-control focus: a clearly visible ring everywhere, without a mouse-click outline. */
 :focus { outline: none; }
 :focus-visible { outline: 3px solid #fff; outline-offset: 2px; border-radius: 4px; }
-a.card:focus-visible, .card:focus-visible { outline-offset: 0; transform: scale(1.06); z-index: 4; box-shadow: 0 0 0 3px #fff, 0 10px 30px rgba(0,0,0,.6); }
+a.card:focus-visible, .card:focus-visible { outline-offset: 0; }
 .panel__item:focus-visible { background: rgba(255,255,255,.14); color: #fff; }
 .row__arrow:focus-visible { opacity: 1; }
+
+/* Page-enter motion: every route's <main> is a freshly mounted DOM node (react-router swaps the
+   whole matched <Route> element, and Movie remounts via key={id} on top of that — see App.tsx),
+   so this plain CSS animation replays exactly once per navigation with no JS wiring needed. */
+main { animation: page-enter var(--motion-med) ease-out both; }
+@keyframes page-enter { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: translateY(0); } }
+
+/* Respect the user's OS-level motion preference: collapse every CSS animation/transition to
+   effectively instant rather than disabling them outright, so state changes (crossfades,
+   focus rings, panels) still land in the right end state with no layout jump. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
 
 /* Samsung Tizen TV: bigger hit targets for a 10-foot remote-driven UI, no hover-only affordances. */
 body.tv .row__arrow { display: none; }
@@ -51,6 +81,11 @@ body.tv .nav__links a, body.tv .nav__icon { font-size: 20px; }
 .nav__icon { font-size: 20px; }
 .toggle { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
 
+/* Press feedback — a quick scale-down shared by every clickable control (remote OK/Enter counts
+   as a press too via :active). Cards get their own, bigger hover/focus motion above instead. */
+.btn, .icon-btn, .chip, .panel__item, .row__arrow { transition: transform var(--motion-fast) ease-out, background-color var(--motion-fast), opacity var(--motion-fast); }
+.btn:active, .icon-btn:active, .chip:active, .panel__item:active, .row__arrow:active { transform: scale(.96); }
+
 .btn { display: inline-flex; align-items: center; gap: 8px; border: 0; border-radius: var(--radius); padding: 9px 20px; cursor: pointer;
   background: rgba(109,109,110,.7); font-weight: 600; }
 .btn:hover { background: rgba(109,109,110,.5); }
@@ -70,32 +105,55 @@ label { display: grid; gap: 6px; font-size: 14px; }
 .settings section { max-width: 520px; display: grid; gap: 12px; margin-bottom: 32px; }
 .settings h2 { font-size: 16px; color: var(--muted); margin: 0; }
 
-.hero { position: relative; height: min(80vh, 760px); background-size: cover; background-position: center top; display: flex; align-items: flex-end; }
+/* Ambient backdrop layer — fixed behind the hero/rows (Home) or the hero/body (Movie). Two
+   stacked layers crossfade (see components/Ambient.tsx); the scrim keeps rows/body text readable
+   regardless of how bright the current backdrop is, fading to the solid page background toward
+   the bottom. */
+.ambient { position: fixed; inset: 0; z-index: 0; overflow: hidden; }
+.ambient__layer {
+  position: absolute; inset: 0; background-size: cover; background-position: center top; opacity: 0;
+  transition: opacity var(--motion-slow) ease-in-out;
+  animation: kenburns var(--motion-kenburns) ease-in-out infinite alternate;
+}
+.ambient__layer.is-front { opacity: 1; }
+.ambient__scrim { position: absolute; inset: 0; background: linear-gradient(to bottom, rgba(10,10,10,.1) 0%, rgba(10,10,10,.55) 45%, var(--bg) 78%, var(--bg) 100%); }
+@keyframes kenburns { from { transform: scale(1); } to { transform: scale(1.06); } }
+
+.hero { position: relative; z-index: 1; height: min(80vh, 760px); display: flex; align-items: flex-end; }
 .hero__shade { position: absolute; inset: 0; background: linear-gradient(77deg, rgba(0,0,0,.75) 0%, transparent 70%), linear-gradient(to top, var(--bg) 0%, transparent 35%); }
 .hero__content { position: relative; padding: 0 var(--gutter) 18vh; max-width: 640px; }
 .hero h1 { font-size: clamp(32px, 5vw, 64px); margin: 0 0 16px; font-weight: 800; letter-spacing: -1px; text-shadow: 0 2px 8px rgba(0,0,0,.5); }
+.hero__facts { display: flex; gap: 14px; align-items: center; margin: -8px 0 14px; font-weight: 600; }
 .hero__overview { font-size: clamp(14px, 1.3vw, 18px); line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .hero__actions { display: flex; gap: 12px; margin-top: 20px; }
+/* Replays on every focused/hovered-movie change — see components/Hero.tsx, which keys only this
+   text block (not the Play/More info buttons, so remote focus on them survives the swap). */
+.hero__text { animation: hero-text-in var(--motion-med) ease-out both; }
+@keyframes hero-text-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 .home__rows { margin-top: -12vh; position: relative; z-index: 2; padding-bottom: 48px; }
 .home__rows--nohero { margin-top: 0; padding-top: 88px; }
 
 .row { margin: 0 0 3vw; }
 .row__title { font-size: clamp(16px, 1.4vw, 22px); font-weight: 700; margin: 0 var(--gutter) 10px; }
 .row__wrap { position: relative; }
-.row__track { display: flex; gap: 8px; overflow-x: auto; scroll-snap-type: x mandatory; padding: 8px var(--gutter) 24px; scrollbar-width: none; }
+.row__track { display: flex; gap: 8px; overflow-x: auto; scroll-snap-type: x mandatory; scroll-behavior: smooth; padding: 8px var(--gutter) 24px; scrollbar-width: none; }
 .row__track::-webkit-scrollbar { display: none; }
-.row__arrow { position: absolute; top: 8px; bottom: 24px; width: var(--gutter); z-index: 3; border: 0; background: rgba(20,20,20,.6); font-size: 40px; cursor: pointer; opacity: 0; transition: opacity .2s; }
+.row__arrow { position: absolute; top: 8px; bottom: 24px; width: var(--gutter); z-index: 3; border: 0; background: rgba(20,20,20,.6); font-size: 40px; cursor: pointer; opacity: 0; transition: opacity var(--motion-fast), transform var(--motion-fast) ease-out; }
 .row__wrap:hover .row__arrow { opacity: 1; }
 .row__arrow:focus-visible { opacity: 1; }
 .row__arrow--left { left: 0; } .row__arrow--right { right: 0; }
 
 .card { position: relative; flex: 0 0 clamp(120px, 14vw, 200px); aspect-ratio: 2 / 3; border-radius: var(--radius); overflow: hidden; background: var(--bg-elev);
-  scroll-snap-align: start; transition: transform .25s, box-shadow .25s; }
-.card:hover { transform: scale(1.06); z-index: 4; box-shadow: 0 10px 30px rgba(0,0,0,.6); }
-.card img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  scroll-snap-align: start; transition: transform var(--motion-fast) ease-out, box-shadow var(--motion-fast) ease-out; }
+.card:hover, .card:focus-visible {
+  transform: scale(1.08); z-index: 4;
+  box-shadow: 0 16px 34px rgba(0,0,0,.6), 0 0 0 3px var(--accent), 0 0 20px 4px rgba(229,9,20,.55);
+}
+.card img { width: 100%; height: 100%; object-fit: cover; display: block; opacity: 0; transition: opacity var(--motion-med) ease-out; }
+.card img.is-loaded { opacity: 1; }
 .card__fallback { display: grid; place-items: center; height: 100%; padding: 12px; text-align: center; font-weight: 600; }
-.card__meta { position: absolute; inset: auto 0 0; padding: 28px 10px 10px; display: grid; gap: 2px; font-size: 12px; background: linear-gradient(transparent, rgba(0,0,0,.9)); opacity: 0; transition: opacity .2s; }
-.card:hover .card__meta { opacity: 1; }
+.card__meta { position: absolute; inset: auto 0 0; padding: 28px 10px 10px; display: grid; gap: 2px; font-size: 12px; background: linear-gradient(transparent, rgba(0,0,0,.9)); opacity: 0; transition: opacity var(--motion-fast); }
+.card:hover .card__meta, .card:focus-visible .card__meta { opacity: 1; }
 .card__watched { position: absolute; top: 8px; right: 8px; width: 24px; height: 24px; border-radius: 50%; background: var(--ok); color: #000; display: grid; place-items: center; font-weight: 800; font-size: 13px; }
 .card__avail { position: absolute; top: 8px; left: 8px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; padding: 3px 6px; border-radius: 3px; background: rgba(0,0,0,.75); }
 .card__avail.is-on { color: var(--ok); } .card__avail.is-off { color: var(--muted); }
@@ -117,7 +175,7 @@ label { display: grid; gap: 6px; font-size: 14px; }
   .hero { height: 60vh; } .hero__content { padding-bottom: 14vh; }
 }
 
-.movie__hero { position: relative; min-height: 70vh; background-size: cover; background-position: center top; display: flex; align-items: flex-end; }
+.movie__hero { position: relative; z-index: 1; min-height: 70vh; display: flex; align-items: flex-end; }
 .movie__head { position: relative; padding: 0 var(--gutter) 48px; max-width: 760px; }
 .movie__head h1 { font-size: clamp(30px, 4.5vw, 56px); margin: 0 0 4px; font-weight: 800; }
 .movie__facts { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin: 14px 0 20px; }
@@ -125,7 +183,7 @@ label { display: grid; gap: 6px; font-size: 14px; }
 .badge { border: 1px solid #666; border-radius: 3px; padding: 1px 8px; font-size: 12px; color: var(--muted); }
 .badge--ok { border-color: var(--ok); color: var(--ok); }
 .warn { color: var(--warn); }
-.movie__body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 40px; padding: 8px var(--gutter) 64px; }
+.movie__body { position: relative; z-index: 2; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 40px; padding: 8px var(--gutter) 64px; background: var(--bg); }
 .movie__overview { font-size: 17px; line-height: 1.55; margin-top: 0; }
 .movie__releases h2 { font-size: 18px; margin: 0 0 12px; }
 @media (max-width: 900px) { .movie__body { grid-template-columns: 1fr; } }
@@ -161,15 +219,24 @@ label { display: grid; gap: 6px; font-size: 14px; }
 .player__buffer, .player__error { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 16px; text-align: center; pointer-events: none; }
 .player__buffer button, .player__error { pointer-events: auto; }
 .player__error { background: rgba(0,0,0,.7); }
-.spinner { width: 64px; height: 64px; border: 5px solid rgba(255,255,255,.2); border-top-color: var(--accent); border-radius: 50%; animation: spin 1s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
+/* Rotate + a slow breathing pulse (scale/opacity) in one animation, since both ride on the same
+   element — communicates "still working" a little more than a bare spin during long buffering. */
+.spinner { width: 64px; height: 64px; border: 5px solid rgba(255,255,255,.2); border-top-color: var(--accent); border-radius: 50%; animation: spin 1.2s ease-in-out infinite; }
+@keyframes spin {
+  0% { transform: rotate(0deg) scale(1); opacity: 1; }
+  50% { transform: rotate(180deg) scale(1.08); opacity: .85; }
+  100% { transform: rotate(360deg) scale(1); opacity: 1; }
+}
 
-.controls { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: space-between; opacity: 0; transition: opacity .3s; pointer-events: none; }
+.controls { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: space-between; opacity: 0; transition: opacity var(--motion-med); pointer-events: none; }
 .controls.is-visible { opacity: 1; }
 .controls.is-visible > * { pointer-events: auto; }
-.controls__top { display: flex; align-items: center; gap: 16px; padding: 20px var(--gutter); background: linear-gradient(rgba(0,0,0,.7), transparent); }
+.controls__top, .controls__bottom { transition: transform var(--motion-med) ease-out; }
+.controls__top { transform: translateY(-14px); display: flex; align-items: center; gap: 16px; padding: 20px var(--gutter); background: linear-gradient(rgba(0,0,0,.7), transparent); }
+.controls.is-visible .controls__top { transform: translateY(0); }
 .controls__title { font-size: 20px; font-weight: 600; }
-.controls__bottom { padding: 0 var(--gutter) 20px; background: linear-gradient(transparent, rgba(0,0,0,.85)); }
+.controls__bottom { transform: translateY(14px); padding: 0 var(--gutter) 20px; background: linear-gradient(transparent, rgba(0,0,0,.85)); }
+.controls.is-visible .controls__bottom { transform: translateY(0); }
 .controls__row { display: flex; align-items: center; gap: 14px; }
 .controls__time { font-variant-numeric: tabular-nums; font-size: 14px; color: #ddd; }
 .controls__spacer { flex: 1; }
@@ -185,7 +252,11 @@ label { display: grid; gap: 6px; font-size: 14px; }
 .scrub input { position: absolute; inset: 0; width: 100%; margin: 0; padding: 0; opacity: 0; cursor: pointer; }
 .scrub:hover::before, .scrub:hover .scrub__buffer, .scrub:hover .scrub__played { height: 7px; }
 
-.panel { position: absolute; right: var(--gutter); bottom: 96px; max-height: 60vh; overflow: auto; background: rgba(38,38,38,.97); border-radius: 8px; padding: 16px; display: grid; gap: 16px; min-width: 300px; }
+/* Each open is a fresh DOM node (Controls.tsx only renders this when `panel` is set), so a plain
+   CSS animation plays once per open with no retrigger trick needed. */
+.panel { position: absolute; right: var(--gutter); bottom: 96px; max-height: 60vh; overflow: auto; background: rgba(38,38,38,.97); border-radius: 8px; padding: 16px; display: grid; gap: 16px; min-width: 300px;
+  animation: panel-in var(--motion-med) ease-out both; }
+@keyframes panel-in { from { opacity: 0; transform: translateX(24px); } to { opacity: 1; transform: translateX(0); } }
 .panel--tracks { grid-template-columns: repeat(2, minmax(200px, 1fr)); }
 .panel h3 { margin: 0 0 8px; font-size: 16px; }
 .panel__item { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 8px 10px 8px 28px; cursor: pointer; border-radius: 4px; color: #bbb; position: relative; }

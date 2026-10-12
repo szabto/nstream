@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { api } from '../api.ts'
 import type { MoviePage, ReleasesPayload } from '../api.ts'
+import { Ambient } from '../components/Ambient.tsx'
 import { ReleasePicker } from '../components/ReleasePicker.tsx'
-import { formatClock, formatRuntime, tmdbImage } from '../format.ts'
+import { formatClock, formatRuntime } from '../format.ts'
 import { useAutoFocus } from '../nav/useAutoFocus.ts'
 
 const hasRelease = (r: ReleasesPayload, id: string | null) => !!id && r.groups.some((g) => g.releases.some((x) => x.torrentId === id))
@@ -53,7 +54,6 @@ export function Movie() {
   const prog = page.progress
   const canResume = prog && !prog.watched && prog.position > 60
   const available = releases?.groups.some((g) => g.releases.some((r) => r.seeders > 0)) ?? false
-  const backdrop = tmdbImage(m.backdropPath, 'original')
 
   const toggleWatched = async () => {
     const p = await api.setWatched(tmdbId, !(prog?.watched ?? false))
@@ -62,7 +62,8 @@ export function Movie() {
 
   return (
     <main className="movie">
-      <section className="movie__hero" style={backdrop ? { backgroundImage: `url(${backdrop})` } : undefined}>
+      <Ambient movie={m} />
+      <section className="movie__hero">
         <div className="hero__shade" />
         <div className="movie__head">
           <h1>{m.title}</h1>
