@@ -2,11 +2,14 @@ import Fastify from 'fastify'
 import type { FastifyInstance } from 'fastify'
 import type { Config } from './config.ts'
 import { registerHealthRoutes } from './api/health.ts'
+import { registerSetupRoutes } from './api/setup.ts'
+import type { SetupDeps } from './api/setup.ts'
 import { NcoreAuthError, NotConfiguredError, TmdbAuthError, TranscodeError } from './errors.ts'
 import { redact } from './log.ts'
 
 export interface AppDeps {
   config: Config
+  setup: SetupDeps
 }
 
 export function buildApp(deps: AppDeps): FastifyInstance {
@@ -23,6 +26,6 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   })
 
   registerHealthRoutes(app)
-  void deps
+  registerSetupRoutes(app, deps.setup)
   return app
 }
