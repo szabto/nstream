@@ -1,6 +1,7 @@
 import path from 'node:path'
 import type { Readable } from 'node:stream'
 import WebTorrent from 'webtorrent'
+import type { WTTorrent } from 'webtorrent'
 
 export interface TorrentFileEntry {
   name: string
@@ -62,7 +63,7 @@ export class TorrentEngine {
   private readonly dir: string
   private readonly headTailBytes: number
   private readonly open_ = new Map<string, Promise<OpenedTorrent>>()
-  private readonly torrents = new Map<string, any>()
+  private readonly torrents = new Map<string, WTTorrent>()
 
   constructor(opts: EngineOptions) {
     this.dir = opts.dir
@@ -106,8 +107,8 @@ export class TorrentEngine {
     })
   }
 
-  private prepare(t: any, key: string, dir: string, fileIndex?: number): OpenedTorrent {
-    const files = t.files.map((f: any) => ({ name: f.name, path: f.path, length: f.length }))
+  private prepare(t: WTTorrent, key: string, dir: string, fileIndex?: number): OpenedTorrent {
+    const files = t.files.map((f) => ({ name: f.name, path: f.path, length: f.length }))
     const videoIndex = fileIndex ?? pickVideoFile(files)
     if (videoIndex < 0 || videoIndex >= files.length) throw new Error('No playable video file in torrent')
     this.torrents.set(key, t)
