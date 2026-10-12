@@ -1,0 +1,27 @@
+export class NcoreAuthError extends Error {
+  constructor(message = 'nCore login failed') {
+    super(message)
+    this.name = 'NcoreAuthError'
+  }
+}
+
+export class TmdbAuthError extends Error {
+  constructor(message = 'TMDB API key rejected') {
+    super(message)
+    this.name = 'TmdbAuthError'
+  }
+}
+
+export class NotConfiguredError extends Error {
+  constructor(message = 'App is not configured') {
+    super(message)
+    this.name = 'NotConfiguredError'
+  }
+}
+
+export class TranscodeError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'TranscodeError'
+  }
+}

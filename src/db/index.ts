@@ -1,0 +1,60 @@
+import { DatabaseSync } from 'node:sqlite'
+
+export type Db = DatabaseSync
+
+const MIGRATIONS: string[] = [
+  `
+  CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  CREATE TABLE ncore_session (id INTEGER PRIMARY KEY CHECK (id = 1), cookies TEXT NOT NULL, updated_at INTEGER NOT NULL);
+  CREATE TABLE tmdb_cache (key TEXT PRIMARY KEY, json TEXT NOT NULL, fetched_at INTEGER NOT NULL);
+  CREATE TABLE search_history (query TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL);
+  CREATE TABLE releases (
+    torrent_id TEXT PRIMARY KEY,
+    tmdb_id INTEGER NOT NULL,
+    json TEXT NOT NULL,
+    download_url TEXT NOT NULL,
+    fetched_at INTEGER NOT NULL
+  );
+  CREATE INDEX releases_tmdb ON releases (tmdb_id);
+  CREATE TABLE availability (
+    tmdb_id INTEGER PRIMARY KEY,
+    imdb_id TEXT,
+    available INTEGER NOT NULL,
+    best_seeders INTEGER NOT NULL,
+    checked_at INTEGER NOT NULL
+  );
+  CREATE TABLE progress (
+    tmdb_id INTEGER PRIMARY KEY,
+    imdb_id TEXT,
+    torrent_id TEXT,
+    position_s REAL NOT NULL,
+    duration_s REAL NOT NULL,
+    watched INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE TABLE cache_entries (
+    torrent_id TEXT PRIMARY KEY,
+    path TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    last_access INTEGER NOT NULL
+  );
+  `,
+]
+
+export function openDb(file: string): Db {
+  const db = new DatabaseSync(file)
+  db.exec('PRAGMA journal_mode = WAL;')
+  const { user_version } = db.prepare('PRAGMA user_version').get() as { user_version: number }
+  for (let v = user_version; v < MIGRATIONS.length; v++) {
+    db.exec('BEGIN')
+    try {
+      db.exec(MIGRATIONS[v])
+      db.exec(`PRAGMA user_version = ${v + 1}`)
+      db.exec('COMMIT')
+    } catch (err) {
+      db.exec('ROLLBACK')
+      throw err
+    }
+  }
+  return db
+}
