@@ -7446,13 +7446,15 @@ Option A agreed with the user: torrents still stop when playback ends (VIP, no h
 **Problems reported:**
 1. Pages look highlighted on arrival (e.g. the white hero Play button) but nothing actually has focus until an arrow is pressed.
 2. In the player, with the seek bar focused, Back did not hide the controls.
+3. Resolution tabs on the movie page can't be changed (browser and TV): clicking 2160p jumps straight back to 1080p. Cause: `web/src/components/ReleasePicker.tsx` tab-sync effect depends on `tab` and re-applies the selected release's group whenever the tab changes.
 
 **Behaviour:**
+- ReleasePicker: the tab follows the selected release only when the *selected release* changes (or when the current tab disappears from `groups`), never in response to the user switching tabs. Extract the decision into a pure `nextTab(prev: { tab, selectedGroup, groups }, next: { selectedGroup, groups }): Resolution | undefined` (or equivalent) and unit-test: user switches tab while selection stays in 1080p → tab stays; selection changes to a 2160p release → tab follows; groups refresh without the current tab → falls back to the selected group or the first group. Selecting a release in the new tab works with Enter on the TV.
 - Every page sets real focus on arrival: Home → hero Play (or first card when no hero); Movie → Play/Resume; Search → the search input; Torrents/Settings → first control; ServerSetup → address input; Player panel open → first panel item. Use a `data-autofocus` marker and a small `useAutoFocus(deps)` hook that focuses `[data-autofocus]` (or the first focusable) after the page's data has rendered, only when `document.activeElement` is body/null (never steal focus from something the user picked).
 - Returning to a page (history back) restores focus to the element that opened the next page (remember the last focused element per pathname in a module-level map; restore if still in the DOM, else autofocus).
 - Player Back precedence: open panel → close panel (focus returns to the button that opened it); else controls visible → hide controls and blur; else → leave the player. ↑ on the seek bar (top row of the controls) also hides the controls. Pure decision helper `playerBackAction(panelOpen, controlsVisible): 'close-panel' | 'hide-controls' | 'exit'` with unit tests.
 - Desktop/mouse behaviour unchanged (autofocus only when nothing is focused; focus ring only on :focus-visible).
 
-**Files:** `web/src/nav/useAutoFocus.ts` (new), `web/src/nav/focusMemory.ts` (new), `web/src/player/keys.ts`, `web/src/pages/*.tsx`, `web/src/components/Hero.tsx`, `web/src/player/Controls.tsx`, `web/src/pages/Player.tsx`, tests in `tests/web/`.
+**Files:** `web/src/components/ReleasePicker.tsx`, `web/src/nav/useAutoFocus.ts` (new), `web/src/nav/focusMemory.ts` (new), `web/src/player/keys.ts`, `web/src/pages/*.tsx`, `web/src/components/Hero.tsx`, `web/src/player/Controls.tsx`, `web/src/pages/Player.tsx`, tests in `tests/web/`.
 
-- [ ] Steps: TDD the pure helpers; wire; `npm run typecheck`, `npx vitest run`, `npm run build`, `npm run tizen:build`; commit `fix(tv): real focus on page arrival, focus restore, Back hides player controls`.
+- [ ] Steps: TDD the pure helpers; wire; `npm run typecheck`, `npx vitest run`, `npm run build`, `npm run tizen:build`; commit `fix: resolution tabs stay where the user puts them; real focus on page arrival; Back hides player controls`.
