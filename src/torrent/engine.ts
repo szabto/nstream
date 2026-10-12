@@ -99,7 +99,8 @@ export class TorrentEngine {
         try {
           resolve(this.prepare(t, key, dir, fileIndex))
         } catch (err) {
-          reject(err)
+          this.torrents.delete(key)
+          this.client.remove(t, { destroyStore: false }, () => reject(err))
         }
       })
       torrent.once('error', reject)
@@ -107,10 +108,10 @@ export class TorrentEngine {
   }
 
   private prepare(t: WTTorrent, key: string, dir: string, fileIndex?: number): OpenedTorrent {
-    this.torrents.set(key, t)
     const files = t.files.map((f) => ({ name: f.name, path: f.path, length: f.length }))
     const videoIndex = fileIndex ?? pickVideoFile(files)
     if (videoIndex < 0 || videoIndex >= files.length) throw new Error('No playable video file in torrent')
+    this.torrents.set(key, t)
     const video = t.files[videoIndex]
 
     video.select(0)

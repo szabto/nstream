@@ -82,3 +82,34 @@ describe('TorrentEngine with a local seeder', () => {
     expect(fs.existsSync(path.join(root, 'data', 'tid-1'))).toBe(true)
   }, 30_000)
 })
+
+describe('TorrentEngine rejects a torrent with no playable video', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ns-torrent-novideo-'))
+  const srcDir = path.join(root, 'src', 'NoVideo.Release')
+  let seeder: WebTorrent
+  let seeded: WTTorrent
+  let client: WebTorrent
+  let engine: TorrentEngine
+
+  beforeAll(async () => {
+    fs.mkdirSync(srcDir, { recursive: true })
+    fs.writeFileSync(path.join(srcDir, 'release.nfo'), 'no video here\n')
+    seeder = new WebTorrent({ dht: false, lsd: false, natUpnp: false, natPmp: false, webSeeds: false })
+    seeded = await new Promise<WTTorrent>((resolve) => seeder.seed(srcDir, { private: true, announce: [] }, resolve))
+    client = new WebTorrent({ dht: false, lsd: false, natUpnp: false, natPmp: false, webSeeds: false })
+    engine = new TorrentEngine({ dir: path.join(root, 'data'), client })
+  })
+
+  afterAll(async () => {
+    await engine.destroy()
+    await new Promise<void>((r) => seeder.destroy(() => r()))
+  })
+
+  it('rejects open(), releases the torrent from the client, and rejects again on retry', async () => {
+    await expect(engine.open(seeded.torrentFile, 'novideo')).rejects.toThrow(/No playable video file/)
+    expect(client.torrents.some((t) => t.infoHash === seeded.infoHash)).toBe(false)
+
+    await expect(engine.open(seeded.torrentFile, 'novideo')).rejects.toThrow(/No playable video file/)
+    expect(client.torrents.some((t) => t.infoHash === seeded.infoHash)).toBe(false)
+  }, 30_000)
+})
