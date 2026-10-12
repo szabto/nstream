@@ -8,7 +8,7 @@ import { formatSpeed } from '../format.ts'
 import { keyAction } from '../nav/tvKeys.ts'
 import { Controls } from '../player/Controls.tsx'
 import type { Panel } from '../player/Controls.tsx'
-import { playerArrowAction, shouldBlurOnHide } from '../player/keys.ts'
+import { playerArrowAction, playerBackAction, shouldBlurOnHide } from '../player/keys.ts'
 import { SubtitleFeeder } from '../player/subtitles.ts'
 
 const HLS_CONFIG = {
@@ -213,6 +213,16 @@ export function Player() {
     }, 3000)
   }
 
+  // Hides the controls immediately and unconditionally blurs whatever had focus (e.g. the seek
+  // bar), so the next Up/Down/Left/Right starts clean instead of being swallowed by spatial nav
+  // inside a now-invisible controls bar. Used by Back (see playerBackAction) and by Up on the
+  // seek bar (see playerArrowAction) — both ways a user "backs out" of the controls.
+  const hideControls = () => {
+    if (hideTimer.current) clearTimeout(hideTimer.current)
+    setControlsVisible(false)
+    ;(document.activeElement as HTMLElement | null)?.blur()
+  }
+
   // Capture phase: must run before the app-level global Back handler (see App.tsx) and before
   // useSpatialNav's window listener (nav/useSpatialNav.ts), both of which only act on a key this
   // handler did NOT already consume via preventDefault — e.g. because it closed an open panel,
@@ -233,9 +243,28 @@ export function Player() {
     const action = keyAction(e)
 
     if (action === 'back') {
-      if (panel) { setPanel(null); e.preventDefault(); return }
+      const backAction = playerBackAction(!!panel, controlsVisible)
+      if (backAction === 'close-panel') { setPanel(null); e.preventDefault(); return }
       if (document.fullscreenElement) { void document.exitFullscreen(); e.preventDefault(); return }
-      return // let the app-level handler take it from here (history back, or exit on Tizen)
+      if (backAction === 'hide-controls') { hideControls(); e.preventDefault(); return }
+      return // exit: let the app-level handler take it from here (history back, or exit on Tizen)
+    }
+
+    // Arrow keys are checked before the "any INPUT swallows this key" guard below, because Up
+    // on the seek bar (an <input type="range">) must still hide the controls instead of being
+    // silently absorbed by it — see playerArrowAction's onSeekBar param.
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      const activeEl = document.activeElement as HTMLElement | null
+      const focusInControls = !!activeEl?.closest('.controls')
+      const onSeekBar = !!activeEl?.hasAttribute('data-seek')
+      const arrow = playerArrowAction(e.key, focusInControls, onSeekBar)
+      if (arrow === 'seek-back') { e.preventDefault(); e.stopPropagation(); v.currentTime = Math.max(0, v.currentTime - 10) }
+      else if (arrow === 'seek-fwd') { e.preventDefault(); e.stopPropagation(); v.currentTime = v.currentTime + 10 }
+      else if (arrow === 'show-controls') { e.preventDefault(); e.stopPropagation(); focusPlayPause() }
+      else if (arrow === 'hide-controls') { e.preventDefault(); e.stopPropagation(); hideControls() }
+      // arrow === null: leave the event alone entirely — either native input behaviour (Left/
+      // Right scrubbing a range) or useSpatialNav moving focus between controls/panel items.
+      return
     }
 
     if ((e.target as HTMLElement).tagName === 'INPUT') return
@@ -254,15 +283,6 @@ export function Player() {
     }
 
     if (e.key === ' ') { e.preventDefault(); if (v.paused) void v.play(); else v.pause() }
-    else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-      const focusInControls = !!document.activeElement?.closest('.controls')
-      const arrow = playerArrowAction(e.key, focusInControls)
-      if (arrow === 'seek-back') { e.preventDefault(); e.stopPropagation(); v.currentTime = Math.max(0, v.currentTime - 10) }
-      else if (arrow === 'seek-fwd') { e.preventDefault(); e.stopPropagation(); v.currentTime = v.currentTime + 10 }
-      else if (arrow === 'show-controls') { e.preventDefault(); e.stopPropagation(); focusPlayPause() }
-      // arrow === null (focus is already inside the controls bar or an open panel): leave the
-      // event alone — useSpatialNav handles moving focus between controls/panel items instead.
-    }
     else if (e.key === 'f') toggleFullscreen()
     else if (e.key === 'm') v.muted = !v.muted
   }

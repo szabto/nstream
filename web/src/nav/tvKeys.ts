@@ -22,7 +22,11 @@ type TizenGlobal = { tvinputdevice?: TvInputDevice }
 
 function isTextField(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null
-  return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')
+  if (!el) return false
+  if (el.tagName === 'TEXTAREA') return true
+  // A range input (the player's seek/volume sliders) isn't a text field — Escape/Backspace on
+  // one should still count as Back, e.g. to hide the controls while the seek bar has focus.
+  return el.tagName === 'INPUT' && (el as HTMLInputElement).type !== 'range'
 }
 
 /** Registers the Tizen remote keys this app responds to. Safe to call on any platform. */

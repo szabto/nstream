@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ReleaseGroup } from '../api.ts'
+import type { Resolution } from '../../../src/ncore/types.ts'
 import { formatBytes } from '../format.ts'
 import { releaseChips, seederTone } from '../releaseLabel.ts'
 
@@ -10,13 +11,35 @@ interface Props {
   checking: boolean
 }
 
+/**
+ * Decides which tab should be active after `selectedGroup`/`groups` change, without ever
+ * reacting to the user's own tab click. Bug this fixes: the old effect depended on `tab` itself,
+ * so clicking a different tab re-ran it and (since the selected release's group hadn't changed)
+ * immediately snapped the tab back — e.g. clicking the 2160p tab jumped straight back to 1080p.
+ * The tab should only follow the selection when the *selection* changes (user picked a release
+ * in another tab, or the default selection changed after a refresh), or when the tab the user is
+ * currently on no longer exists in a refreshed `groups` list.
+ */
+export function nextTab(
+  prev: { tab: Resolution | undefined; selectedGroup: Resolution | undefined; groups: ReleaseGroup[] },
+  next: { selectedGroup: Resolution | undefined; groups: ReleaseGroup[] },
+): Resolution | undefined {
+  if (next.selectedGroup !== prev.selectedGroup) return next.selectedGroup ?? next.groups[0]?.resolution
+  if (next.groups.some((g) => g.resolution === prev.tab)) return prev.tab
+  return next.selectedGroup ?? next.groups[0]?.resolution
+}
+
 export function ReleasePicker({ groups, selectedId, onSelect, checking }: Props) {
   const selectedGroup = groups.find((g) => g.releases.some((r) => r.torrentId === selectedId))?.resolution
-  const [tab, setTab] = useState(selectedGroup ?? groups[0]?.resolution)
+  const [tab, setTab] = useState<Resolution | undefined>(selectedGroup ?? groups[0]?.resolution)
+  // Snapshot of the inputs `nextTab` last saw, so a later run can tell "the selection/groups
+  // actually changed" apart from "only the user's own tab click changed `tab`" — see nextTab.
+  const prevInputs = useRef({ selectedGroup, groups })
   useEffect(() => {
-    if (selectedGroup) setTab(selectedGroup)
-    else if (!groups.some((g) => g.resolution === tab)) setTab(groups[0]?.resolution)
-  }, [selectedGroup, groups, tab])
+    const prev = prevInputs.current
+    prevInputs.current = { selectedGroup, groups }
+    setTab((cur) => nextTab({ tab: cur, selectedGroup: prev.selectedGroup, groups: prev.groups }, { selectedGroup, groups }))
+  }, [selectedGroup, groups])
 
   if (groups.length === 0) {
     return <div className="picker picker--empty">{checking ? 'Checking nCore…' : 'No streamable releases on nCore right now.'}</div>

@@ -11,7 +11,7 @@ export function Hero({ movie }: { movie: CardMovie }) {
         <h1>{movie.title}</h1>
         <p className="hero__overview">{movie.overview}</p>
         <div className="hero__actions">
-          <Link to={`/movie/${movie.id}?play=1`} className="btn btn--primary">▶ Play</Link>
+          <Link to={`/movie/${movie.id}?play=1`} className="btn btn--primary" data-autofocus>▶ Play</Link>
           <Link to={`/movie/${movie.id}`} className="btn">ⓘ More info</Link>
         </div>
       </div>

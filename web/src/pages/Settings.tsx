@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router'
 import { ApiError, api } from '../api.ts'
 import type { Settings as S } from '../api.ts'
 import { getApiBase, isTizen } from '../apiBase.ts'
+import { useAutoFocus } from '../nav/useAutoFocus.ts'
 
 export function Settings() {
   const navigate = useNavigate()
@@ -22,6 +23,8 @@ export function Settings() {
       setNote(err instanceof ApiError && err.code === 'tmdb_key_invalid' ? 'TMDB rejected that key.' : 'Could not save.')
     }
   }
+
+  useAutoFocus([!!s])
 
   if (!s) return <main className="page" />
   return (

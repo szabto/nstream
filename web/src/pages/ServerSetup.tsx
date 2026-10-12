@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { setApiBase } from '../apiBase.ts'
+import { useAutoFocus } from '../nav/useAutoFocus.ts'
 
 function normalize(url: string): string {
   let v = url.trim().replace(/\/+$/, '')
@@ -12,6 +13,8 @@ export function ServerSetup({ onDone }: { onDone: () => void }) {
   const [value, setValue] = useState('http://10.1.1.209:8090')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  useAutoFocus([])
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()

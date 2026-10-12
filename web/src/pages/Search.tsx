@@ -4,6 +4,7 @@ import { api } from '../api.ts'
 import type { CardMovie } from '../api.ts'
 import { Card } from '../components/Card.tsx'
 import { useFilter } from '../filter.tsx'
+import { useAutoFocus } from '../nav/useAutoFocus.ts'
 import { useDebounced } from '../useDebounced.ts'
 
 export function Search() {
@@ -30,10 +31,15 @@ export function Search() {
     return () => { cancelled = true }
   }, [debounced])
 
+  // The input (and any recent-search chips) are already in the DOM on the very first render —
+  // unlike Home/Movie, Search has no loading skeleton gating it — so a single mount-time
+  // attempt is all that's useful here; later ones would just find focus already taken.
+  useAutoFocus([])
+
   const shown = apply(results)
   return (
     <main className="page search">
-      <input className="search__input" autoFocus placeholder="Titles, original titles…" value={q} onChange={(e) => setQ(e.target.value)} />
+      <input className="search__input" data-autofocus placeholder="Titles, original titles…" value={q} onChange={(e) => setQ(e.target.value)} />
       {!debounced && recent.length > 0 && (
         <div className="chips">
           <span className="muted">Recent:</span>

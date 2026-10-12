@@ -27,6 +27,10 @@ describe('keyAction', () => {
     expect(keyAction(key({ key: 'Backspace', target: { tagName: 'INPUT' } }))).toBe(null)
   })
 
+  it('treats Escape on a range input (the player seek/volume bar) as back, not as typing', () => {
+    expect(keyAction(key({ key: 'Escape', target: { tagName: 'INPUT', type: 'range' } }))).toBe('back')
+  })
+
   it('does not treat Escape as back while typing in a textarea', () => {
     expect(keyAction(key({ key: 'Escape', target: { tagName: 'TEXTAREA' } }))).toBe(null)
   })

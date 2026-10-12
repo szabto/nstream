@@ -3,7 +3,7 @@ import type { Row as RowData } from '../api.ts'
 import { useFilter } from '../filter.tsx'
 import { Card } from './Card.tsx'
 
-export function Row({ row }: { row: RowData }) {
+export function Row({ row, autoFocusFirst }: { row: RowData; autoFocusFirst?: boolean }) {
   const { apply } = useFilter()
   const ref = useRef<HTMLDivElement>(null)
   const items = apply(row.items)
@@ -15,7 +15,7 @@ export function Row({ row }: { row: RowData }) {
       <div className="row__wrap">
         <button className="row__arrow row__arrow--left" onClick={() => scroll(-1)} aria-label="Scroll left">‹</button>
         <div className="row__track" ref={ref}>
-          {items.map((m) => <Card key={m.id} movie={m} />)}
+          {items.map((m, i) => <Card key={m.id} movie={m} autoFocus={autoFocusFirst && i === 0} />)}
         </div>
         <button className="row__arrow row__arrow--right" onClick={() => scroll(1)} aria-label="Scroll right">›</button>
       </div>

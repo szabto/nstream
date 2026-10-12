@@ -35,12 +35,25 @@ export function Controls(p: Props) {
   const [volume, setVolume] = useState(1)
   const { panel, onPanelChange: setPanel } = p
   const panelRef = useRef<HTMLDivElement>(null)
+  // Whichever toggle button opened the current panel, so closing it (Back, or picking an item)
+  // can return focus there instead of leaving it dangling on a now-unmounted panel item.
+  const openerRef = useRef<HTMLElement | null>(null)
 
   // TV remote: give the panel's first item focus as soon as it opens, so the D-pad can
-  // navigate it immediately instead of leaving focus on the toggle button that opened it.
+  // navigate it immediately instead of leaving focus on the toggle button that opened it. On
+  // close (or switching to a different panel), hand focus back to that toggle button — falling
+  // back to looking it up by `data-panel-toggle` if it was opened some other way (e.g. the red/
+  // green remote shortcuts in Player.tsx, which toggle `panel` directly with no button click).
   useEffect(() => {
     if (!panel) return
     panelRef.current?.querySelector<HTMLElement>('button, [data-focusable]')?.focus()
+    const openedPanel = panel
+    return () => {
+      const opener = openerRef.current?.isConnected
+        ? openerRef.current
+        : document.querySelector<HTMLElement>(`[data-panel-toggle="${openedPanel}"]`)
+      opener?.focus()
+    }
   }, [panel])
 
   useEffect(() => {
@@ -75,7 +88,7 @@ export function Controls(p: Props) {
         <div className="scrub">
           <div className="scrub__buffer" style={{ width: pct(buffered) }} />
           <div className="scrub__played" style={{ width: pct(time) }} />
-          <input type="range" min={0} max={p.duration} step={1} value={time} aria-label="Seek" onChange={(e) => seek(Number(e.target.value))} />
+          <input type="range" min={0} max={p.duration} step={1} value={time} data-seek aria-label="Seek" onChange={(e) => seek(Number(e.target.value))} />
         </div>
         <div className="controls__row">
           <button className="icon-btn" data-play-pause onClick={() => (paused ? v().play() : v().pause())} aria-label={paused ? 'Play' : 'Pause'}>{paused ? '▶' : '❚❚'}</button>
@@ -86,8 +99,10 @@ export function Controls(p: Props) {
             onChange={(e) => { v().volume = Number(e.target.value); v().muted = false }} />
           <span className="controls__time">{formatClock(time)} / {formatClock(p.duration)}</span>
           <span className="controls__spacer" />
-          <button className="icon-btn" onClick={() => setPanel(panel === 'quality' ? null : 'quality')}>Quality</button>
-          <button className="icon-btn" onClick={() => setPanel(panel === 'tracks' ? null : 'tracks')}>Audio &amp; Subtitles</button>
+          <button className="icon-btn" data-panel-toggle="quality"
+            onClick={(e) => { openerRef.current = e.currentTarget; setPanel(panel === 'quality' ? null : 'quality') }}>Quality</button>
+          <button className="icon-btn" data-panel-toggle="tracks"
+            onClick={(e) => { openerRef.current = e.currentTarget; setPanel(panel === 'tracks' ? null : 'tracks') }}>Audio &amp; Subtitles</button>
           <button className="icon-btn" onClick={p.onFullscreen} aria-label="Fullscreen">⛶</button>
         </div>
       </div>

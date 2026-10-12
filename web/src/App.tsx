@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router'
 import { api } from './api.ts'
 import { getApiBase, isTizen } from './apiBase.ts'
 import { Nav } from './components/Nav.tsx'
+import { rememberFocus } from './nav/focusMemory.ts'
 import { keyAction } from './nav/tvKeys.ts'
 import { useSpatialNav } from './nav/useSpatialNav.ts'
 import { Home } from './pages/Home.tsx'
@@ -26,6 +27,18 @@ export function App() {
   const [configured, setConfigured] = useState<boolean | null>(null)
 
   useSpatialNav()
+
+  // Tracks which element has focus on the current page, keyed by pathname, so navigating back
+  // can restore it (see nav/focusMemory.ts + nav/useAutoFocus.ts). A ref (not state) because
+  // `location.pathname` only needs to be read, never trigger a re-render, from inside the
+  // listener — which is attached once and must always see the *current* pathname.
+  const pathnameRef = useRef(location.pathname)
+  pathnameRef.current = location.pathname
+  useEffect(() => {
+    const onFocusIn = (e: FocusEvent) => rememberFocus(pathnameRef.current, e.target as Element | null)
+    document.addEventListener('focusin', onFocusIn)
+    return () => document.removeEventListener('focusin', onFocusIn)
+  }, [])
 
   useEffect(() => {
     if (!serverReady) return

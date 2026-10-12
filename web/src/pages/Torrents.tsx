@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { ApiError, api } from '../api.ts'
 import type { TorrentsPayload } from '../api.ts'
 import { formatBytes, formatRelative, formatSpeed } from '../format.ts'
+import { useAutoFocus } from '../nav/useAutoFocus.ts'
 
 const POLL_MS = 2000
 
@@ -46,6 +47,10 @@ export function Torrents() {
       setNote(err instanceof ApiError && err.code === 'active' ? 'That torrent is currently playing.' : 'Could not remove that torrent.')
     }
   }
+
+  // `data` is a fresh object every poll tick (every 2s) — key on whether it has arrived at all,
+  // not its identity, so this doesn't re-attempt (harmlessly, but needlessly) on every poll.
+  useAutoFocus([!!data])
 
   if (!data) return <main className="page torrents" />
   const { active, cached, cache } = data

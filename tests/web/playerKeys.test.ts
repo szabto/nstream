@@ -1,5 +1,5 @@
 import { it, expect, describe } from 'vitest'
-import { playerArrowAction, shouldBlurOnHide } from '../../web/src/player/keys.ts'
+import { playerArrowAction, playerBackAction, shouldBlurOnHide } from '../../web/src/player/keys.ts'
 
 describe('playerArrowAction', () => {
   it('seeks back/forward on Left/Right when focus is not inside the controls bar or a panel', () => {
@@ -22,6 +22,32 @@ describe('playerArrowAction', () => {
   it('returns null for unrelated keys', () => {
     expect(playerArrowAction('Enter', false)).toBe(null)
     expect(playerArrowAction(' ', false)).toBe(null)
+  })
+
+  it('hides the controls on Up from the seek bar instead of deferring to spatial nav', () => {
+    expect(playerArrowAction('ArrowUp', true, true)).toBe('hide-controls')
+  })
+
+  it('still defers Down (and Left/Right) from the seek bar to spatial navigation', () => {
+    expect(playerArrowAction('ArrowDown', true, true)).toBe(null)
+    expect(playerArrowAction('ArrowLeft', true, true)).toBe(null)
+    expect(playerArrowAction('ArrowRight', true, true)).toBe(null)
+  })
+
+})
+
+describe('playerBackAction', () => {
+  it('closes an open panel first, regardless of controls visibility', () => {
+    expect(playerBackAction(true, true)).toBe('close-panel')
+    expect(playerBackAction(true, false)).toBe('close-panel')
+  })
+
+  it('hides the controls when no panel is open and the controls are visible', () => {
+    expect(playerBackAction(false, true)).toBe('hide-controls')
+  })
+
+  it('leaves the player when no panel is open and the controls are already hidden', () => {
+    expect(playerBackAction(false, false)).toBe('exit')
   })
 })
 

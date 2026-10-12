@@ -4,6 +4,7 @@ import { api } from '../api.ts'
 import type { MoviePage, ReleasesPayload } from '../api.ts'
 import { ReleasePicker } from '../components/ReleasePicker.tsx'
 import { formatClock, formatRuntime, tmdbImage } from '../format.ts'
+import { useAutoFocus } from '../nav/useAutoFocus.ts'
 
 const hasRelease = (r: ReleasesPayload, id: string | null) => !!id && r.groups.some((g) => g.releases.some((x) => x.torrentId === id))
 
@@ -45,6 +46,8 @@ export function Movie() {
     if (params.get('play') === '1' && !checking && selected) navigate(`/watch/${tmdbId}?torrent=${selected}`, { replace: true })
   }, [params, checking, selected, tmdbId, navigate])
 
+  useAutoFocus([page, selected])
+
   if (!page) return <main className="page"><div className="skeleton-row" /></main>
   const m = page.movie
   const prog = page.progress
@@ -72,7 +75,7 @@ export function Movie() {
             {prog?.watched && <span className="badge badge--ok">✓ Watched</span>}
           </p>
           <div className="hero__actions">
-            <button className="btn btn--primary" disabled={!selected} onClick={() => play(false)}>
+            <button className="btn btn--primary" data-autofocus disabled={!selected} onClick={() => play(false)}>
               ▶ {canResume ? `Resume ${formatClock(prog!.position)}` : 'Play'}
             </button>
             {canResume && <button className="btn" disabled={!selected} onClick={() => play(true)}>↺ From start</button>}

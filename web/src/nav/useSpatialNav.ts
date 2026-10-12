@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import { pickNext } from './spatial.ts'
 import type { Dir, Rect } from './spatial.ts'
 
-const FOCUSABLE_SELECTOR = 'a[href], button:not([disabled]), input, select, [data-focusable]'
+export const FOCUSABLE_SELECTOR = 'a[href], button:not([disabled]), input, select, [data-focusable]'
 
 const DIR_KEYS: Record<string, Dir> = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' }
 
