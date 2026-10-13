@@ -36,6 +36,8 @@ function setup(failAll = false, opts: { homePageSize?: number; imdb?: { forTmdb:
     searchMulti: vi.fn(async () => [m(7), s(1399)]),
     showDetails: vi.fn(async (id: number) => ({ ...s(id), kind: 'show' as const, imdbId: 'tt0944947', genres: [], cast: [], trailerKey: 'KPLWWIOCOOQ' as string | null, lastYear: 2019, inProduction: false, seasons: [{ number: 1, name: 'S1', episodeCount: 10, airYear: 2011, posterPath: null }] })),
     details: vi.fn(async (id: number) => ({ ...m(id), imdbId: null, runtime: 100, genres: [], cast: [], trailerKey: null as string | null })),
+    // Episodes 1–9 aired; E10 is scheduled for the future (TMDB lists it in episode_count already).
+    season: vi.fn(async (id: number, n: number) => ({ showId: id, number: n, name: 'S', overview: '', episodes: Array.from({ length: 10 }, (_, i) => ({ number: i + 1, name: `E${i + 1}`, overview: '', stillPath: null, runtime: 50, airDate: i < 9 ? '2011-05-01' : '2099-01-01', rating: 0 })) })),
   }
   const app = Fastify()
   app.setErrorHandler((err, _req, reply) => reply.code(err instanceof NotConfiguredError ? 409 : (err as Error).name === 'NotFoundError' ? 404 : 500).send({ error: (err as unknown as Error).name }))
@@ -44,6 +46,18 @@ function setup(failAll = false, opts: { homePageSize?: number; imdb?: { forTmdb:
 }
 
 describe('browse API', () => {
+  it('continue watching: finished shows do not use up the 20 slots (a half-watched movie stays)', async () => {
+    const db0 = openDb(':memory:')
+    let t = Date.now() + 60_000
+    const episodes = new EpisodeProgressStore(db0, () => t++)
+    for (let i = 0; i < 25; i++) episodes.save({ showId: 5000 + i, season: 1, number: 9, position: 3000, duration: 3000 }) // E10 not aired: finished
+    episodes.save({ showId: 1400, season: 1, number: 2, position: 720, duration: 3000 })
+    const { app, progress } = setup(false, { episodes })
+    progress.save({ tmdbId: 50, position: 600, duration: 6000 })
+    const row = (await app.inject('/api/browse/home')).json().rows[0]
+    expect(row.items.map((i: { id: number }) => i.id)).toEqual([1400, 50])
+  })
+
   it('continue watching: shows (one card each, resume or next) mixed with movies by recency; finished shows leave', async () => {
     const db0 = openDb(':memory:')
     let t = Date.now() + 60_000

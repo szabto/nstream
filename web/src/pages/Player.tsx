@@ -17,7 +17,7 @@ import { avMedia, videoMedia } from '../player/media.ts'
 import type { MediaControl } from '../player/media.ts'
 import { avAudioIndex, avTextIndex } from '../player/nativeTracks.ts'
 import { leaveSession } from '../player/sessionFlow.ts'
-import { backUrl, episodeTitle, playerTarget, watchUrl } from '../player/target.ts'
+import { backUrl, episodeTitle, playerTarget, sessionPlaysTarget, watchUrl } from '../player/target.ts'
 import { NextEpisodeCard } from '../player/NextEpisodeCard.tsx'
 import { StatsPanel } from '../player/StatsPanel.tsx'
 import { statsVisible } from '../player/stats.ts'
@@ -343,7 +343,8 @@ export function Player() {
 
   // A new episode: resolve its next one again, and the end card starts fresh.
   useEffect(() => { setNextEp(undefined); setEndDismissed(false) }, [target])
-  const sessionTorrent = session?.torrentId
+  // Only once the target episode's own session plays (its torrent decides "same pack").
+  const sessionTorrent = session && sessionPlaysTarget(session, target) ? session.torrentId : undefined
   useEffect(() => {
     if (target.kind !== 'episode' || !sessionTorrent) return
     let cancelled = false
@@ -667,7 +668,7 @@ export function Player() {
         </div>
       )}
 
-      {session && target.kind === 'episode' && (
+      {session && target.kind === 'episode' && sessionPlaysTarget(session, target) && (
         // Keyed per episode: a fresh card (countdown, "already advanced" flag) for every episode.
         <NextEpisodeCard key={`${target.season}x${target.number}`} media={media} duration={session.duration} next={nextEp} dismissed={endDismissed}
           onVisibleChange={onEndCardVisible} onPlayNext={playNext} onBackToShow={backToShow} />
@@ -693,7 +694,7 @@ export function Player() {
           panel={panel}
           onPanelChange={setPanel}
           onBack={back}
-          onNextEpisode={target.kind === 'episode' && nextEp ? playNext : undefined}
+          onNextEpisode={nextEp && sessionPlaysTarget(session, target) ? playNext : undefined}
           onFullscreen={toggleFullscreen}
           onQuality={onQuality}
           onAudio={onAudio}

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { openDb } from '../../src/db/index.ts'
 import { EpisodeProgressStore } from '../../src/series/progress.ts'
 import type { EpisodeProgress } from '../../src/series/progress.ts'
-import { nextEpisodeOf, nextUp } from '../../src/series/nextUp.ts'
+import { nextEpisodeOf, nextUp, nextUpAired } from '../../src/series/nextUp.ts'
 
 const key = { showId: 1399, season: 2, number: 5 }
 
@@ -94,4 +94,18 @@ it('recentShows: one row per show, newest activity first, corrections (time 0) i
   store.save({ showId: 1, season: 1, number: 2, position: 100, duration: 3000 })
   store.setWatched({ showId: 3, season: 1, number: 1 }, false)
   expect(store.recentShows()).toEqual([{ showId: 1, updatedAt: 12 }, { showId: 2, updatedAt: 11 }])
+})
+
+describe('nextUpAired', () => {
+  const seasons = [{ number: 1, episodeCount: 10 }]
+  const eps = async () => [{ number: 5, airDate: '2011-05-15' }, { number: 6, airDate: '2099-01-01' }, { number: 7, airDate: null }]
+  it('a next episode that has not aired yet is not next-up (TMDB counts scheduled episodes)', async () => {
+    expect(await nextUpAired([p(1, 4, 3000, true, 9)], seasons, eps, '2026-10-13')).toEqual({ season: 1, number: 5, position: 0 })
+    expect(await nextUpAired([p(1, 5, 3000, true, 9)], seasons, eps, '2026-10-13')).toBeNull()
+    expect(await nextUpAired([p(1, 6, 3000, true, 9)], seasons, eps, '2026-10-13')).toBeNull() // no air date: not aired
+  })
+  it('resuming a started episode needs no air-date check', async () => {
+    const never = async () => { throw new Error('not called') }
+    expect(await nextUpAired([p(1, 6, 700, false, 9)], seasons, never, '2026-10-13')).toEqual({ season: 1, number: 6, position: 700 })
+  })
 })

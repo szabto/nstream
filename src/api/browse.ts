@@ -11,7 +11,7 @@ import type { CollectionId, ListKind, MovieSummary, TmdbClient, TvListKind } fro
 import { NotFoundError } from '../errors.ts'
 import { dailyShuffle } from '../library/dailyShuffle.ts'
 import type { ImdbScores } from '../library/imdbScores.ts'
-import { nextUp } from '../series/nextUp.ts'
+import { nextUpAired } from '../series/nextUp.ts'
 import type { EpisodeProgressStore } from '../series/progress.ts'
 
 export interface CardMovie extends MovieSummary {
@@ -57,7 +57,7 @@ export interface GenreTile {
 }
 
 export interface BrowseDeps {
-  tmdb: Pick<TmdbClient, 'list' | 'discoverGenre' | 'collection' | 'genres' | 'search' | 'details' | 'tvList' | 'discoverTvGenre' | 'tvGenres' | 'searchMulti' | 'showDetails'>
+  tmdb: Pick<TmdbClient, 'list' | 'discoverGenre' | 'collection' | 'genres' | 'search' | 'details' | 'tvList' | 'discoverTvGenre' | 'tvGenres' | 'searchMulti' | 'showDetails' | 'season'>
   progress: ProgressStore
   history: SearchHistory
   db: Db
@@ -142,7 +142,7 @@ export function registerBrowseRoutes(app: FastifyInstance, deps: BrowseDeps): vo
   const showCard = async (showId: number): Promise<Item | null> => {
     const d = await tmdb.showDetails(showId)
     const history = deps.episodes!.forShow(showId)
-    const up = nextUp(history, d.seasons)
+    const up = await nextUpAired(history, d.seasons, (n) => tmdb.season(showId, n).then((s) => s.episodes))
     if (!up) return null
     const row = history.find((p) => p.season === up.season && p.number === up.number)
     const { id, title, originalTitle, year, overview, posterPath, backdropPath, rating, genreIds } = d
@@ -152,10 +152,11 @@ export function registerBrowseRoutes(app: FastifyInstance, deps: BrowseDeps): vo
   /** Movies in progress and shows with recent episodes, newest first. */
   const continueItems = async (): Promise<Item[]> => {
     const movies = progress.continueWatching().map((p) => ({ show: false, id: p.tmdbId, at: p.updatedAt }))
-    const shows = (deps.episodes?.recentShows() ?? []).map((s) => ({ show: true, id: s.showId, at: s.updatedAt }))
-    const order = [...movies, ...shows].sort((a, b) => b.at - a.at).slice(0, 20)
+    const shows = (deps.episodes?.recentShows(60) ?? []).map((s) => ({ show: true, id: s.showId, at: s.updatedAt }))
+    const order = [...movies, ...shows].sort((a, b) => b.at - a.at)
+    // Resolve first, then cap: finished shows drop out here and must not use up the row's slots.
     const settled = await Promise.allSettled(order.map((o): Promise<Item | null> => (o.show ? showCard(o.id) : tmdb.details(o.id))))
-    return settled.flatMap((s) => (s.status === 'fulfilled' && s.value ? [s.value] : []))
+    return settled.flatMap((s) => (s.status === 'fulfilled' && s.value ? [s.value] : [])).slice(0, 20)
   }
 
   app.get<{ Querystring: { offset?: string } }>('/api/browse/home', async (req): Promise<HomePage> => {

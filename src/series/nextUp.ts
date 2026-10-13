@@ -36,3 +36,19 @@ export function nextEpisodeOf(cur: { season: number; number: number }, seasonEpi
   const next = seasons.filter((s) => s.number > cur.season && s.episodeCount > 0).sort((a, b) => a.number - b.number)[0]
   return next ? { season: next.number, number: 1 } : null
 }
+
+/**
+ * `nextUp`, but a next episode must have aired (TMDB's episode counts include scheduled ones).
+ * Resuming a started episode needs no check. `today` is YYYY-MM-DD.
+ */
+export async function nextUpAired(
+  history: EpisodeProgress[],
+  seasons: { number: number; episodeCount: number }[],
+  episodesOf: (season: number) => Promise<{ number: number; airDate: string | null }[]>,
+  today: string = new Date().toISOString().slice(0, 10),
+): Promise<{ season: number; number: number; position: number } | null> {
+  const up = nextUp(history, seasons)
+  if (!up || up.position > 0) return up
+  const ep = (await episodesOf(up.season)).find((e) => e.number === up.number)
+  return ep?.airDate && ep.airDate <= today ? up : null
+}

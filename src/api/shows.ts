@@ -4,7 +4,7 @@ import { groupByResolution } from '../ncore/ranking.ts'
 import type { RankPrefs } from '../ncore/ranking.ts'
 import type { Release, Resolution } from '../ncore/types.ts'
 import type { ReleaseKind } from '../series/episodes.ts'
-import { nextEpisodeOf, nextUp } from '../series/nextUp.ts'
+import { nextEpisodeOf, nextUpAired } from '../series/nextUp.ts'
 import type { EpisodeProgress, EpisodeProgressStore } from '../series/progress.ts'
 import type { SeriesReleaseService } from '../series/releases.ts'
 import { pickEpisodeVersion } from '../series/versions.ts'
@@ -88,7 +88,7 @@ export function registerShowRoutes(app: FastifyInstance, deps: ShowsDeps): void 
     return {
       show,
       imdb: score ? { rating: score.rating, votes: score.votes } : null,
-      nextUp: nextUp(deps.episodes.forShow(id), show.seasons),
+      nextUp: await nextUpAired(deps.episodes.forShow(id), show.seasons, (n) => deps.tmdb.season(id, n).then((s) => s.episodes, () => [])),
       watchedCounts: Object.fromEntries(deps.episodes.watchedCounts(id)),
     }
   })
