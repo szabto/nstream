@@ -1,6 +1,7 @@
 import { isVideoFile } from '../torrent/engine.ts'
 
-const EPISODE = /s(\d{1,2})[ ._-]?e(\d{1,3})|(\d{1,2})x(\d{2})/i
+// `(?<![\dx])` / `(?!\d)`: a resolution (1920x1080) is not an episode.
+const EPISODE = /s(\d{1,2})[ ._-]?e(\d{1,3})|(?<![\dx])(\d{1,2})x(\d{2})(?!\d)/i
 export const MIN_EPISODE_BYTES = 50 * 1024 * 1024
 
 export type ReleaseKind = 'episode' | 'season' | 'multi'

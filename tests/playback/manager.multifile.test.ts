@@ -43,4 +43,14 @@ describe('sessions on a chosen file', () => {
     await expect(h.mgr.start({ tmdbId: 1, torrentId: '42', fileIndex: 9 })).rejects.toBeInstanceOf(NotFoundError)
     expect(h.engine.close).toHaveBeenCalledWith('42')
   })
+  it('a sample file is not playable', async () => {
+    const h = setup()
+    const open = h.engine.open.getMockImplementation()!
+    h.engine.open.mockImplementation(async (buf, key, opts) => {
+      const t = await open(buf, key, opts)
+      if (t.files.length === 2) t.files.push({ name: 'sample.mkv', path: 'M/Sample/sample.mkv', length: 50 })
+      return t
+    })
+    await expect(h.mgr.start({ tmdbId: 1, torrentId: '42', fileIndex: 2 })).rejects.toBeInstanceOf(NotFoundError)
+  })
 })

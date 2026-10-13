@@ -59,7 +59,9 @@ export class EpisodeProgressStore {
     const prev = this.get(k)
     this.write({
       ...k, torrentId: prev?.torrentId ?? null, fileIndex: prev?.fileIndex ?? null,
-      position: watched ? (prev?.position ?? 0) : 0, duration: prev?.duration ?? 0, watched, updatedAt: this.now(),
+      position: watched ? (prev?.position ?? 0) : 0, duration: prev?.duration ?? 0, watched,
+      // Marking watched moves the show on (next-up after it); unwatching is a correction, not activity.
+      updatedAt: watched ? this.now() : (prev?.updatedAt ?? 0),
     })
     return this.get(k)!
   }

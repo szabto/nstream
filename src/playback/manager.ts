@@ -317,7 +317,7 @@ export class PlaybackManager {
     const t = entry.torrent
     if (requested === undefined || requested === t.videoIndex) return t.videoIndex
     const f = t.files[requested]
-    if (!f || !isVideoFile(f.name)) throw new NotFoundError(`No video file #${requested} in this release`)
+    if (!f || !isVideoFile(f.name) || /sample/i.test(f.path)) throw new NotFoundError(`No video file #${requested} in this release`)
     t.ensureFile(requested)
     return requested
   }

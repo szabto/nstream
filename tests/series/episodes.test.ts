@@ -21,6 +21,12 @@ describe('episodeOf', () => {
     expect(episodeOf('Show.S01E01-E10/show.s01e07.mkv')).toEqual({ season: 1, number: 7 })
   })
 
+  it('a resolution is not an episode', () => {
+    expect(episodeOf('Show - 105 [1920x1080].mkv')).toBeNull()
+    expect(episodeOf('Show.1280x720.mkv')).toBeNull()
+    expect(episodeOf('Show.3x07.720p.mkv')).toEqual({ season: 3, number: 7 })
+  })
+
   it('no episode: null', () => {
     expect(episodeOf('Show.S01/extras/making.of.mkv')).toBeNull()
     expect(episodeOf('Movie.2019.1080p.x264.mkv')).toBeNull()

@@ -49,3 +49,24 @@ describe('nextUp', () => {
     expect(nextUp([p(1, 2, 20, false, 9)], seasons)).toEqual({ season: 1, number: 2, position: 0 })
   })
 })
+
+describe('watched toggles', () => {
+  it('unwatching an episode does not make it the latest', () => {
+    let now = 100
+    const store = new EpisodeProgressStore(openDb(':memory:'), () => now++)
+    store.save({ showId: 1, season: 1, number: 7, position: 3000, duration: 3000 }) // watched, at 100
+    store.setWatched({ showId: 1, season: 1, number: 1 }, false) // a fresh row: never "latest"
+    store.setWatched({ showId: 1, season: 1, number: 7 }, false)
+    expect(store.forShow(1).map((p) => p.number)).toEqual([7, 1])
+    expect(store.get({ showId: 1, season: 1, number: 7 })?.updatedAt).toBe(100)
+    expect(store.get({ showId: 1, season: 1, number: 1 })?.updatedAt).toBe(0)
+  })
+
+  it('marking an episode watched makes it the latest (the show continues after it)', () => {
+    let now = 100
+    const store = new EpisodeProgressStore(openDb(':memory:'), () => now++)
+    store.save({ showId: 1, season: 1, number: 2, position: 600, duration: 3000 })
+    store.setWatched({ showId: 1, season: 1, number: 5 }, true)
+    expect(store.forShow(1)[0].number).toBe(5)
+  })
+})
