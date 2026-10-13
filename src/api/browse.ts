@@ -10,12 +10,15 @@ import { COLLECTION_IDS } from '../tmdb/client.ts'
 import type { CollectionId, ListKind, MovieSummary, TmdbClient } from '../tmdb/client.ts'
 import { NotFoundError } from '../errors.ts'
 import { dailyShuffle } from '../library/dailyShuffle.ts'
+import type { ImdbScores } from '../library/imdbScores.ts'
 
 export interface CardMovie extends MovieSummary {
   progress: { position: number; duration: number; watched: boolean } | null
   availability: { available: boolean; checkedAt: number } | null
   /** The movie's background download ("⬇ 45%" / "Downloaded"); null when none. */
   download: DownloadBadge | null
+  /** IMDb rating + votes, once the movie's IMDb id is known (see ImdbScores). */
+  imdb: { rating: number; votes: number } | null
 }
 
 export interface Row {
@@ -54,6 +57,7 @@ export interface BrowseDeps {
   getLang: () => Lang
   /** Rows per home page (infinite scroll). */
   homePageSize?: number
+  imdb?: Pick<ImdbScores, 'forTmdb'>
 }
 
 const LISTS: readonly ListKind[] = ['trending', 'popular', 'top_rated', 'now_playing']
@@ -71,8 +75,9 @@ const TITLES: Record<Lang, Record<string, string>> = {
   },
 }
 
-export function annotate(db: Db, progress: ProgressStore, items: MovieSummary[]): CardMovie[] {
+export function annotate(db: Db, progress: ProgressStore, items: MovieSummary[], imdb?: Pick<ImdbScores, 'forTmdb'>): CardMovie[] {
   const ids = items.map((i) => i.id)
+  const scores = imdb?.forTmdb(ids)
   const prog = progress.many(ids)
   const avail = getAvailability(db, ids)
   const downloads = downloadBadges(db, ids)
@@ -84,6 +89,7 @@ export function annotate(db: Db, progress: ProgressStore, items: MovieSummary[])
       progress: p ? { position: p.position, duration: p.duration, watched: p.watched } : null,
       availability: a ? { available: a.available, checkedAt: a.checkedAt } : null,
       download: downloads.get(item.id) ?? null,
+      imdb: (() => { const s = scores?.get(item.id); return s ? { rating: s.rating, votes: s.votes } : null })(),
     }
   })
 }
@@ -139,7 +145,7 @@ export function registerBrowseRoutes(app: FastifyInstance, deps: BrowseDeps): vo
           failed++
           firstError ??= r.reason
         } else if (r.value.length) {
-          rows.push({ id: chunk[k].id, title: chunk[k].title, seeAll: chunk[k].seeAll, items: annotate(db, progress, r.value) })
+          rows.push({ id: chunk[k].id, title: chunk[k].title, seeAll: chunk[k].seeAll, items: annotate(db, progress, r.value, deps.imdb) })
         }
       })
       i += chunk.length
@@ -174,7 +180,7 @@ export function registerBrowseRoutes(app: FastifyInstance, deps: BrowseDeps): vo
     } else {
       throw new NotFoundError('Unknown list')
     }
-    return { title, items: annotate(db, progress, items), nextPage: items.length > 0 && page < MAX_GRID_PAGE ? page + 1 : null }
+    return { title, items: annotate(db, progress, items, deps.imdb), nextPage: items.length > 0 && page < MAX_GRID_PAGE ? page + 1 : null }
   })
 
   /** Just the YouTube trailer key (TV/home background preview); details are cached, so this is cheap. */
@@ -194,12 +200,12 @@ export function registerBrowseRoutes(app: FastifyInstance, deps: BrowseDeps): vo
 
   app.get<{ Params: { id: string }; Querystring: { page?: string } }>('/api/browse/genre/:id', async (req) => {
     const items = await tmdb.discoverGenre(Number(req.params.id), Number(req.query.page ?? 1))
-    return annotate(db, progress, items)
+    return annotate(db, progress, items, deps.imdb)
   })
 
   app.get<{ Querystring: { q?: string; page?: string } }>('/api/search', async (req) => {
     const q = (req.query.q ?? '').trim()
-    const results = q ? annotate(db, progress, await tmdb.search(q, Number(req.query.page ?? 1))) : []
+    const results = q ? annotate(db, progress, await tmdb.search(q, Number(req.query.page ?? 1)), deps.imdb) : []
     return { results, recent: history.recent() }
   })
 

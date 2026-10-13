@@ -18,8 +18,9 @@ function setup(search: () => Promise<NcoreResult[]>) {
   const progress = new ProgressStore(db)
   const app = Fastify()
   app.setErrorHandler((err, _req, reply) => reply.code(err instanceof NcoreAuthError ? 401 : 500).send({ error: (err as unknown as Error).name }))
-  registerMovieRoutes(app, { tmdb: { details: vi.fn(async () => details) }, releases, progress, db, getPrefs: () => ({ lang: 'hu', maxResolution: '1080p', showAll: false }) })
-  return { app, progress, db }
+  const imdb = { forImdb: vi.fn((id: string | null) => (id ? { imdbId: id, rating: 8.7, votes: 2134567 } : null)), remember: vi.fn() }
+  registerMovieRoutes(app, { tmdb: { details: vi.fn(async () => details) }, releases, progress, db, imdb, getPrefs: () => ({ lang: 'hu', maxResolution: '1080p', showAll: false }) })
+  return { app, progress, db, imdb }
 }
 
 describe('movies API', () => {
@@ -72,4 +73,12 @@ describe('movies API', () => {
     const res = await app.inject({ method: 'POST', url: '/api/movies/603/watched', payload: { watched: true } })
     expect(res.json()).toMatchObject({ tmdbId: 603, watched: true })
   })
+
+  it('GET /api/movies/:id carries the IMDb score and remembers the TMDB→IMDb id', async () => {
+    const { app, imdb } = setup(async () => [])
+    const body = (await app.inject('/api/movies/603')).json()
+    expect(body.imdb).toEqual({ rating: 8.7, votes: 2134567 })
+    expect(imdb.remember).toHaveBeenCalledWith(603, 'tt0133093')
+  })
 })
+

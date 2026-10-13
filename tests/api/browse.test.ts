@@ -13,7 +13,7 @@ const m = (id: number, backdrop: string | null = '/b.jpg'): MovieSummary => ({
   id, title: `M${id}`, originalTitle: `M${id}`, year: 2020, overview: '', posterPath: '/p.jpg', backdropPath: backdrop, rating: 7, genreIds: [],
 })
 
-function setup(failAll = false, opts: { homePageSize?: number } = {}) {
+function setup(failAll = false, opts: { homePageSize?: number; imdb?: { forTmdb: (ids: number[]) => Map<number, { imdbId: string; rating: number; votes: number }> } } = {}) {
   const db = openDb(':memory:')
   const progress = new ProgressStore(db)
   const history = new SearchHistory(db)
@@ -139,6 +139,16 @@ describe('browse API', () => {
     expect((await app.inject('/api/browse/trailer/6')).json()).toEqual({ key: null })
     tmdb.details.mockRejectedValueOnce(new Error('down'))
     expect((await app.inject('/api/browse/trailer/7')).json()).toEqual({ key: null })
+  })
+
+  it('cards carry the IMDb score when one is known', async () => {
+    const imdb = { forTmdb: vi.fn((ids: number[]) => new Map(ids.filter((id) => id === 7).map((id) => [id, { imdbId: 'tt7', rating: 8.1, votes: 512341 }]))) }
+    const { app } = setup(false, { imdb })
+    const results = (await app.inject('/api/search?q=x')).json().results
+    expect(results[0].imdb).toEqual({ rating: 8.1, votes: 512341 })
+    const grid = (await app.inject('/api/browse/grid/genre/28')).json()
+    expect(grid.items[0].imdb).toBeNull()
+    expect(imdb.forTmdb).toHaveBeenCalled()
   })
 })
 

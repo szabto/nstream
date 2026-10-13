@@ -8,6 +8,7 @@ import { groupByResolution, pickDefault } from '../ncore/ranking.ts'
 import { downloadBadges } from '../playback/downloads.ts'
 import type { RankPrefs, ReleaseGroup } from '../ncore/ranking.ts'
 import type { TmdbClient } from '../tmdb/client.ts'
+import type { ImdbScores } from '../library/imdbScores.ts'
 
 export interface ReleasesPayload {
   groups: ReleaseGroup[]
@@ -22,6 +23,7 @@ export interface MoviesDeps {
   progress: ProgressStore
   db: Db
   getPrefs: () => RankPrefs
+  imdb?: Pick<ImdbScores, 'forImdb' | 'remember'>
 }
 
 function payload(snap: ReleaseSnapshot, prefs: RankPrefs): ReleasesPayload {
@@ -38,11 +40,14 @@ export function registerMovieRoutes(app: FastifyInstance, deps: MoviesDeps): voi
   app.get<{ Params: { id: string } }>('/api/movies/:id', async (req) => {
     const id = Number(req.params.id)
     const movie = await tmdb.details(id)
+    deps.imdb?.remember(id, movie.imdbId)
+    const score = deps.imdb?.forImdb(movie.imdbId) ?? null
     return {
       movie,
       releases: payload(releases.cached(id), getPrefs()),
       progress: progress.get(id),
       availability: getAvailability(db, [id]).get(id) ?? null,
+      imdb: score ? { rating: score.rating, votes: score.votes } : null,
       download: downloadBadges(db, [id]).get(id) ?? null,
     }
   })

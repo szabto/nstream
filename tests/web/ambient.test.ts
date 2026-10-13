@@ -21,6 +21,7 @@ function movie(id: number, backdropPath: string | null = `/b${id}.jpg`): CardMov
     progress: null,
     availability: null,
     download: null,
+    imdb: null,
   }
 }
 
