@@ -63,12 +63,12 @@ export class NcoreClient {
     this.opts.saveCookies(serializeCookies(this.jar))
   }
 
-  async search(query: string, by: 'imdb' | 'name'): Promise<NcoreResult[]> {
+  async search(query: string, by: 'imdb' | 'name', categories: readonly string[] = NCORE_MOVIE_CATEGORIES): Promise<NcoreResult[]> {
     const params = new URLSearchParams({
       mire: query,
       miben: by,
       tipus: 'kivalasztottak_kozott',
-      kivalasztott_tipus: NCORE_MOVIE_CATEGORIES.join(','),
+      kivalasztott_tipus: categories.join(','),
       jsons: 'true',
     })
     const res = await this.authed(`/torrents.php?${params}`)

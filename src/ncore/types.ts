@@ -2,6 +2,7 @@ export type Lang = 'hu' | 'en'
 export type Resolution = '2160p' | '1080p' | '720p' | 'SD'
 
 export const NCORE_MOVIE_CATEGORIES = ['hd_hun', 'hd', 'xvid_hun', 'xvid'] as const
+export const NCORE_SERIES_CATEGORIES = ['hdser_hun', 'hdser', 'xvidser_hun', 'xvidser'] as const
 
 /** Raw row of nCore's `torrents.php?...&jsons=true` response. Numbers arrive as strings. */
 export interface NcoreResult {

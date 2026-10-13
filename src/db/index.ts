@@ -76,6 +76,43 @@ const MIGRATIONS: string[] = [
   `
   CREATE TABLE tmdb_tv_imdb (tmdb_id INTEGER PRIMARY KEY, imdb_id TEXT, fetched_at INTEGER NOT NULL);
   `,
+  // Series (spec §4): nCore series releases per show, pack file lists (episode → file), per-episode progress. Additive.
+  `
+  CREATE TABLE series_releases (
+    torrent_id TEXT PRIMARY KEY,
+    show_id INTEGER NOT NULL,
+    json TEXT NOT NULL,
+    download_url TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    seasons TEXT,
+    files_checked_at INTEGER,
+    fetched_at INTEGER NOT NULL
+  );
+  CREATE INDEX series_releases_show ON series_releases (show_id);
+  CREATE TABLE series_fetch (show_id INTEGER PRIMARY KEY, fetched_at INTEGER NOT NULL);
+  CREATE TABLE series_files (
+    torrent_id TEXT NOT NULL,
+    file_index INTEGER NOT NULL,
+    season INTEGER NOT NULL,
+    number INTEGER NOT NULL,
+    size INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    PRIMARY KEY (torrent_id, file_index)
+  );
+  CREATE INDEX series_files_episode ON series_files (season, number);
+  CREATE TABLE episode_progress (
+    show_id INTEGER NOT NULL,
+    season INTEGER NOT NULL,
+    number INTEGER NOT NULL,
+    torrent_id TEXT,
+    file_index INTEGER,
+    position_s REAL NOT NULL,
+    duration_s REAL NOT NULL,
+    watched INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (show_id, season, number)
+  );
+  `,
 ]
 
 export function openDb(file: string): Db {
