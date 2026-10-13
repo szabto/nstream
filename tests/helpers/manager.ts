@@ -6,6 +6,7 @@ import path from 'node:path'
 import { openDb } from '../../src/db/index.ts'
 import type { Db } from '../../src/db/index.ts'
 import { ProgressStore } from '../../src/library/progress.ts'
+import { EpisodeProgressStore } from '../../src/series/progress.ts'
 import { CacheIndex } from '../../src/playback/cacheIndex.ts'
 import { DownloadStore } from '../../src/playback/downloads.ts'
 import { PlaybackManager } from '../../src/playback/manager.ts'
@@ -80,6 +81,8 @@ export interface SetupOptions {
   /** Reuse a database (restart tests). */
   db?: Db
   root?: string
+  /** Wire the series episode → file lookup and the episode progress store. */
+  series?: boolean
 }
 
 export function setup(over: SetupOptions = {}) {
@@ -87,6 +90,9 @@ export function setup(over: SetupOptions = {}) {
   const db = over.db ?? openDb(':memory:')
   let now = 0
   const progress = new ProgressStore(db)
+  const episodes = new EpisodeProgressStore(db)
+  // A two-episode pack: S01E01 = file 0, S01E02 = file 2.
+  const series = { fileFor: vi.fn((_torrentId: string, season: number, number: number) => (season === 1 && number === 1 ? 0 : season === 1 && number === 2 ? 2 : null)) }
   const downloadStore = new DownloadStore(db, () => now)
   const cache = new CacheIndex(db, Date.now, path.join(root, 't'))
   const sessions: { opts: HlsSessionOptions; hls: HlsLike & { stop: ReturnType<typeof vi.fn>; prewarm: ReturnType<typeof vi.fn> } }[] = []
@@ -114,6 +120,7 @@ export function setup(over: SetupOptions = {}) {
     ncore,
     engine,
     progress,
+    ...(over.series ? { series, episodes } : {}),
     cache,
     downloadStore,
     hlsDir: path.join(root, 'hls'),
@@ -138,5 +145,5 @@ export function setup(over: SetupOptions = {}) {
     idleMs: 1000,
     now: () => now,
   })
-  return { mgr, db, engine, opened, ncore, errors, probe, readKeyframes, sessions, progress, cache, downloadStore, root, advance: (ms: number) => { now += ms } }
+  return { mgr, db, engine, opened, ncore, errors, probe, readKeyframes, sessions, progress, episodes, series, cache, downloadStore, root, advance: (ms: number) => { now += ms } }
 }

@@ -3,6 +3,7 @@ import path from 'node:path'
 import { NotFoundError, TranscodeLimitError } from '../errors.ts'
 import type { ProgressStore } from '../library/progress.ts'
 import type { ReleaseService } from '../library/releases.ts'
+import type { EpisodeProgressStore } from '../series/progress.ts'
 import type { NcoreClient } from '../ncore/client.ts'
 import type { Lang } from '../ncore/types.ts'
 import { srtToVtt } from '../shared/vtt.ts'
@@ -59,6 +60,8 @@ export interface StartRequest {
   clientId?: string
   /** Display name for the Torrents page ("Samsung TV", "Chrome on Mac"). */
   clientName?: string
+  /** An episode of the show `tmdbId` (a TMDB TV id); the server picks its file in the release. */
+  episode?: { season: number; number: number }
 }
 
 export interface SessionInfo {
@@ -91,6 +94,8 @@ export interface SessionInfo {
   media: MediaSummary
   /** The nCore release as last listed (seeders/leechers from that search); null when unknown. */
   release: ReleaseSummary | null
+  /** The episode this session plays (null: a movie). */
+  episode: { season: number; number: number } | null
 }
 
 export interface PlaybackStatus {
@@ -139,6 +144,10 @@ export interface ManagerDeps {
    * no usable index (cached). A rejection (e.g. timeout) is transient: not cached, retried next start.
    */
   readKeyframes?: (file: StreamableFile, info: MediaInfo) => Promise<number[] | null>
+  /** Episode → file of series releases (absent: episode starts are 404). */
+  series?: { fileFor(torrentId: string, season: number, number: number): number | null }
+  /** Per-episode progress (absent: episode progress is not kept). */
+  episodes?: Pick<EpisodeProgressStore, 'get' | 'save'>
   createSession?: (opts: HlsSessionOptions) => HlsLike
   idleMs?: number
   maxHeight?: number
@@ -258,7 +267,7 @@ export class PlaybackManager {
       // Same torrent: our claim keeps it open; another one: it closes if nobody else uses it.
       if (prev) await this.endSession(prev)
       entry = await this.pool.withLock(req.torrentId, () => this.acquire(req.torrentId, id, wantFull))
-      fileIndex = this.sessionFile(entry, req.fileIndex)
+      fileIndex = this.sessionFile(entry, req.episode ? this.episodeFile(req.torrentId, req.episode) : req.fileIndex)
     } catch (err) {
       // Never leave the claim behind: it would pin the torrent as "in use" forever.
       await this.release(req.torrentId, id)
@@ -272,6 +281,7 @@ export class PlaybackManager {
       tmdbId: req.tmdbId,
       torrentId: req.torrentId,
       fileIndex,
+      episode: req.episode ?? null,
       entry,
       info: null,
       subtitles: [],
@@ -291,6 +301,13 @@ export class PlaybackManager {
       await this.endSession(session)
       throw err
     }
+  }
+
+  /** The file of an episode in a release (from its .torrent file list); 404 when it has none. */
+  private episodeFile(torrentId: string, ep: { season: number; number: number }): number {
+    const i = this.deps.series?.fileFor(torrentId, ep.season, ep.number) ?? null
+    if (i === null) throw new NotFoundError(`S${ep.season}E${ep.number} is not in this release`)
+    return i
   }
 
   /** The file a start asked for (default: the torrent's video file); must be a video file of it. */
@@ -370,12 +387,12 @@ export class PlaybackManager {
     })
     session.segmentStarts = hlsChoice.mode === 'remux' && plan ? plan.starts : null
 
-    const startAt = req.startAt ?? this.resumePosition(req.tmdbId, media.duration)
+    const startAt = req.startAt ?? this.resumePosition(session, media.duration)
     session.playhead = startAt
     entry.torrent.setWindow(startAt, media.duration, id, session.fileIndex)
     if (choice.mode !== 'direct') session.hls.prewarm(session.hls.segmentAt(startAt))
     const releaseName = this.deps.releases.find(req.torrentId)?.release.name
-    this.deps.cache.touch(req.torrentId, entry.torrent.dir, 0, { name: releaseName, tmdbId: req.tmdbId, sizeBytes: entry.torrent.file(session.fileIndex).length })
+    this.deps.cache.touch(req.torrentId, entry.torrent.dir, 0, { name: releaseName, tmdbId: session.episode ? undefined : req.tmdbId, sizeBytes: entry.torrent.file(session.fileIndex).length })
     if (wantFull) {
       // Full: seeds from now on. Still rolling (another viewer reads the memory window): the flag
       // makes the last viewer's exit reopen it on disk to finish and seed it.
@@ -388,6 +405,7 @@ export class PlaybackManager {
       tmdbId: req.tmdbId,
       torrentId: req.torrentId,
       fileIndex: session.fileIndex,
+      episode: session.episode,
       duration: media.duration,
       audio: media.audio,
       subtitles: session.subtitles,
@@ -521,6 +539,10 @@ export class PlaybackManager {
     s.playhead = position
     s.entry.torrent.setWindow(position, s.info?.duration || duration, s.id, s.fileIndex)
     // Per movie, last writer wins (two viewers of one movie overwrite each other's position).
+    if (s.episode) {
+      this.deps.episodes?.save({ showId: s.tmdbId, season: s.episode.season, number: s.episode.number, torrentId: s.torrentId, fileIndex: s.fileIndex, position, duration })
+      return
+    }
     this.deps.progress.save({ tmdbId: s.tmdbId, torrentId: s.torrentId, imdbId: this.deps.releases.find(s.torrentId)?.release.imdbId ?? null, position, duration })
   }
 
@@ -793,8 +815,10 @@ export class PlaybackManager {
     return s.hls
   }
 
-  private resumePosition(tmdbId: number, duration: number): number {
-    const p = this.deps.progress.get(tmdbId)
+  private resumePosition(s: Session, duration: number): number {
+    const p = s.episode
+      ? this.deps.episodes?.get({ showId: s.tmdbId, season: s.episode.season, number: s.episode.number })
+      : this.deps.progress.get(s.tmdbId)
     if (!p || p.watched || p.position > duration - 60) return 0
     return p.position
   }

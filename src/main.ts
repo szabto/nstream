@@ -10,6 +10,9 @@ import { TmdbClient } from './tmdb/client.ts'
 import { ProgressStore } from './library/progress.ts'
 import { SearchHistory } from './library/searchHistory.ts'
 import { ReleaseService } from './library/releases.ts'
+import { EpisodeProgressStore } from './series/progress.ts'
+import { combinedReleases } from './series/releaseLookup.ts'
+import { SeriesReleaseService } from './series/releases.ts'
 import { TorrentEngine } from './torrent/engine.ts'
 import { CacheIndex } from './playback/cacheIndex.ts'
 import { PlaybackManager } from './playback/manager.ts'
@@ -57,6 +60,8 @@ const imdb = new ImdbScores({ db, ratings: imdbRatings, details: (id) => tmdb.de
 const imdbTv = new ImdbScores({ db, ratings: imdbRatings, details: (id) => tmdb.showDetails(id), table: 'tmdb_tv_imdb' })
 const history = new SearchHistory(db)
 const releases = new ReleaseService(db, ncore)
+const series = new SeriesReleaseService({ db, ncore })
+const episodes = new EpisodeProgressStore(db)
 const getPrefs = () => {
   const s = settings.get()
   return { lang: s.lang, maxResolution: s.maxResolution, showAll: s.showAllReleases }
@@ -66,7 +71,9 @@ const engine = new TorrentEngine({ dir: config.torrentDir, spillDir: config.spil
 engine.setUploadLimit(uploadLimitBytesPerSec(settings.get()))
 const cache = new CacheIndex(db, Date.now, config.torrentDir)
 const manager = new PlaybackManager({
-  releases,
+  releases: combinedReleases(releases, series),
+  series,
+  episodes,
   ncore,
   engine,
   progress,

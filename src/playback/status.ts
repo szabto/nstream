@@ -24,6 +24,8 @@ export interface LiveSession {
   torrentId: string
   /** The torrent file this session plays (a movie's video file, or one episode of a pack). */
   fileIndex: number
+  /** The episode it plays (null: a movie). */
+  episode: { season: number; number: number } | null
   /** The shared open torrent (its `torrent` is replaced in place on a mode switch). */
   entry: PoolEntry
   info: MediaInfo | null
@@ -45,6 +47,7 @@ export interface ActiveSession {
   tmdbId: number
   torrentId: string
   fileIndex: number
+  episode: { season: number; number: number } | null
   /** Null while the start is still probing. */
   mode: PlaybackMode | null
   /** Last known playhead (s). */
@@ -108,6 +111,7 @@ export function sessionRows(live: Iterable<LiveSession>): ActiveSession[] {
       tmdbId: s.tmdbId,
       torrentId: s.torrentId,
       fileIndex: s.fileIndex,
+      episode: s.episode,
       mode: s.mode,
       position: s.playhead ?? 0,
       duration: s.info?.duration ?? 0,

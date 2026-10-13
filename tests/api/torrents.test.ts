@@ -37,6 +37,7 @@ function session(overrides: Partial<ActiveSession> = {}): ActiveSession {
     tmdbId: 603,
     torrentId: '42',
     fileIndex: 0,
+    episode: null,
     mode: 'direct',
     position: 70,
     duration: 6000,
