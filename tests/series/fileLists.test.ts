@@ -87,3 +87,32 @@ describe('pack file lists', () => {
     expect(downloadTorrent.mock.calls.map((c) => /id=(\d+)/.exec(c[0] as string)![1])).toEqual(['17', '16', '15', '14', '13', '12'])
   })
 })
+
+describe('nCore load', () => {
+  it('overlapping requests download each .torrent once, one download at a time', async () => {
+    const { svc, downloadTorrent } = setup()
+    await svc.refresh(got)
+    let active = 0
+    let maxActive = 0
+    const inner = downloadTorrent.getMockImplementation()!
+    downloadTorrent.mockImplementation(async (url: string) => {
+      active++
+      maxActive = Math.max(maxActive, active)
+      await new Promise((r) => setTimeout(r, 5))
+      active--
+      return inner(url)
+    })
+    await Promise.all([svc.prepareSeason(1399, 2, prefs), svc.prepareSeason(1399, 2, prefs), svc.readFiles('1'), svc.readFiles('2')])
+    expect(downloadTorrent).toHaveBeenCalledTimes(2)
+    expect(maxActive).toBe(1)
+    expect(svc.versions(1399, 2, 5)).toHaveLength(2)
+  })
+
+  it('overlapping refreshes of one show search nCore once', async () => {
+    const { svc } = setup()
+    const search = vi.fn(async () => [res('1', 'Game.of.Thrones.S01.720p')])
+    ;(svc as unknown as { ncore: { search: typeof search } }).ncore.search = search
+    await Promise.all([svc.refreshIfStale(got), svc.refreshIfStale(got), svc.refreshIfStale(got)])
+    expect(search).toHaveBeenCalledTimes(1)
+  })
+})

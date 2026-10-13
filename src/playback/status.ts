@@ -134,7 +134,8 @@ export function liveTorrentRows(live: Iterable<LiveSession>, pool: TorrentPool, 
     const { downloaded: lifetimeDownloaded, uploaded: lifetimeUploaded } = pool.lifetime(torrentId)
     return {
       torrentId,
-      tmdbId: first.tmdbId,
+      // An episode session's tmdbId is a TV id — never hand it out as a movie id.
+      tmdbId: first.episode ? null : first.tmdbId,
       name: releases.find(torrentId)?.release.name ?? null,
       sizeBytes: first.entry.torrent.video.length,
       peers: t.peers,

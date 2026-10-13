@@ -116,6 +116,7 @@ describe('shows API', () => {
     const body = (await app.inject('/api/shows/1399/episode/1/1/releases')).json()
     expect(series.readFiles).toHaveBeenCalledWith('p')
     expect(body.defaultTorrentId).toBe('p')
+    expect(body.episodeName).toBe('Közeleg a tél')
     expect(body.groups.map((g: { resolution: string; releases: { torrentId: string; sizeBytes: number; fileIndex: number; packKind: string }[] }) => [g.resolution, g.releases.map((r) => [r.torrentId, r.sizeBytes, r.fileIndex, r.packKind])]))
       .toEqual([['1080p', [['p', 2e9, 3, 'season']]], ['720p', [['e', 1e9, 0, 'episode']]]])
   })

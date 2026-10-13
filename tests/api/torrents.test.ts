@@ -158,6 +158,13 @@ describe('torrents API', () => {
     expect(row42.active).toBe(true)
   })
 
+  it('GET /api/torrents: an episode session is not looked up as a movie (TV and movie ids overlap)', async () => {
+    const { app, tmdb } = setup({ sessions: [session({ tmdbId: 1399, episode: { season: 1, number: 1 } })] })
+    const body = (await app.inject('/api/torrents')).json()
+    expect(body.sessions[0].title).toBeNull()
+    expect(tmdb.details).not.toHaveBeenCalledWith(1399)
+  })
+
   it('GET /api/torrents: title falls back to null on tmdb failure or a null tmdbId', async () => {
     const cached = [cacheEntry({ torrentId: 'a', tmdbId: 999 }), cacheEntry({ torrentId: 'b', tmdbId: null })]
     const { app } = setup({ cached })

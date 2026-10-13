@@ -56,6 +56,12 @@ export class SeriesReleaseService {
   protected readonly ncore: Pick<NcoreClient, 'search' | 'downloadTorrent'>
   protected readonly now: () => number
   protected readonly parseFiles: (torrent: Buffer) => Promise<{ path: string; length: number }[]>
+  /** File-list reads in flight, so overlapping requests share one .torrent download. */
+  private readonly reading = new Map<string, Promise<boolean>>()
+  /** .torrent downloads run one at a time (gentle on nCore). */
+  private downloadQueue: Promise<unknown> = Promise.resolve()
+  /** Refreshes in flight per show, so overlapping page loads search nCore once. */
+  private readonly refreshing = new Map<number, Promise<unknown>>()
 
   constructor(opts: SeriesReleaseOptions) {
     this.db = opts.db
@@ -103,7 +109,12 @@ export class SeriesReleaseService {
   async refreshIfStale(show: ShowRef, maxAgeMs = 30 * 60_000): Promise<void> {
     const row = this.db.prepare('SELECT fetched_at FROM series_fetch WHERE show_id = ?').get(show.id) as { fetched_at: number } | undefined
     if (row && this.now() - row.fetched_at < maxAgeMs) return
-    await this.refresh(show)
+    let p = this.refreshing.get(show.id)
+    if (!p) {
+      p = this.refresh(show).finally(() => this.refreshing.delete(show.id))
+      this.refreshing.set(show.id, p)
+    }
+    await p
   }
 
   cached(showId: number): SeriesRelease[] {
@@ -129,13 +140,22 @@ export class SeriesReleaseService {
    * Reads a release's file list once (downloads its .torrent from nCore — not a tracker
    * download) and stores its episode → file map. A failure leaves it unread (retried next time).
    */
-  async readFiles(torrentId: string): Promise<boolean> {
+  readFiles(torrentId: string): Promise<boolean> {
+    let p = this.reading.get(torrentId)
+    if (!p) {
+      p = this.readFilesNow(torrentId).finally(() => this.reading.delete(torrentId))
+      this.reading.set(torrentId, p)
+    }
+    return p
+  }
+
+  private async readFilesNow(torrentId: string): Promise<boolean> {
     const row = this.db.prepare('SELECT download_url, files_checked_at FROM series_releases WHERE torrent_id = ?').get(torrentId) as { download_url: string; files_checked_at: number | null } | undefined
     if (!row) return false
     if (row.files_checked_at !== null) return true
     let files: { path: string; length: number }[]
     try {
-      files = await this.parseFiles(await this.ncore.downloadTorrent(row.download_url))
+      files = await this.parseFiles(await this.queued(() => this.ncore.downloadTorrent(row.download_url)))
     } catch {
       return false
     }
@@ -152,6 +172,13 @@ export class SeriesReleaseService {
       throw err
     }
     return true
+  }
+
+  /** Runs `fn` after every earlier queued download has settled. */
+  private queued<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.downloadQueue.then(fn, fn)
+    this.downloadQueue = run.catch(() => {})
+    return run
   }
 
   /** Reads the file lists of the season's best `limit` unread candidates, one at a time. */

@@ -54,3 +54,20 @@ describe('episode sessions', () => {
     expect(h.progress.get(603)?.position).toBe(100)
   })
 })
+
+describe('episode sessions and storage', () => {
+  it('an episode streams in rolling mode even when "full" is the default storage mode, and never seeds', async () => {
+    const h = setup({ series: true, settings: { storageMode: 'full' } })
+    pack(h)
+    await h.mgr.start({ tmdbId: 1399, torrentId: '42', episode: { season: 1, number: 2 } })
+    expect(h.engine.open).toHaveBeenCalledWith(expect.anything(), '42', expect.objectContaining({ mode: 'rolling' }))
+    expect(h.cache.all().find((e) => e.torrentId === '42')?.seeding ?? false).toBe(false)
+  })
+
+  it('a live episode torrent carries no movie id (a TV id is not a movie id)', async () => {
+    const h = setup({ series: true })
+    pack(h)
+    await h.mgr.start({ tmdbId: 1399, torrentId: '42', episode: { season: 1, number: 2 } })
+    expect(h.mgr.liveTorrents()[0].tmdbId).toBeNull()
+  })
+})

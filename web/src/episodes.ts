@@ -1,4 +1,5 @@
-import type { EpisodeRow, ShowPage } from './api.ts'
+import type { EpisodeRow, SeasonPage, ShowPage } from './api.ts'
+import type { SeasonSummary } from '../../src/tmdb/client.ts'
 import { episodeCode } from './player/target.ts'
 
 /** The show page's Play button: resume (a position to resume) / next / first episode; null next-up = all watched. */
@@ -18,4 +19,17 @@ export function episodeState(row: EpisodeRow): { watched: boolean; percent: numb
 /** Season pill badge: "6/10" once some are watched, else the episode count. */
 export function seasonPillCount(watched: number | undefined, episodeCount: number): string {
   return watched ? `${watched}/${episodeCount}` : String(episodeCount)
+}
+
+/** What the hero Play plays: next-up, or — everything watched — the first regular episode again. */
+export function playTarget(next: ShowPage['nextUp'], seasons: SeasonSummary[]): { season: number; number: number; position: number } | null {
+  if (next) return next
+  const first = seasons.filter((s) => s.number > 0 && s.episodeCount > 0).sort((a, b) => a.number - b.number)[0]
+  return first ? { season: first.number, number: 1, position: 0 } : null
+}
+
+/** The default version the loaded season page already knows for an episode (saves the player a lookup). */
+export function knownVersion(season: Pick<SeasonPage, 'number' | 'episodes'> | null, ep: { season: number; number: number }): string | null {
+  if (!season || season.number !== ep.season) return null
+  return season.episodes.find((e) => e.number === ep.number)?.defaultTorrentId ?? null
 }

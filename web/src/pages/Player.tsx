@@ -302,6 +302,11 @@ export function Player() {
     void start({ torrentId: torrentParam, startAt: tParam !== null ? Number(tParam) : undefined })
   }, [torrentParam, tParam, start, report])
 
+  // Metadata once per movie / episode — not again on a quality switch (only `?torrent` changes).
+  const torrentParamRef = useRef(torrentParam)
+  torrentParamRef.current = torrentParam
+  const tParamRef = useRef(tParam)
+  tParamRef.current = tParam
   useEffect(() => {
     let cancelled = false
     if (target.kind === 'movie') {
@@ -314,19 +319,22 @@ export function Player() {
       }).catch(() => {})
     } else {
       const { showId, season, number } = target
-      Promise.all([api.show(showId), api.season(showId, season), api.episodeReleases(showId, season, number)]).then(([show, s, rel]) => {
+      Promise.all([api.show(showId), api.episodeReleases(showId, season, number)]).then(([show, rel]) => {
         if (cancelled) return
-        setTitle(episodeTitle(show.show.title, season, number, s.episodes.find((e) => e.number === number)?.name ?? null))
+        setTitle(episodeTitle(show.show.title, season, number, rel.episodeName))
         setYear(null)
         setReleases(rel.groups)
-        if (!torrentParam) {
-          if (rel.defaultTorrentId) navigate(watchUrl(target, rel.defaultTorrentId, tParam !== null ? Number(tParam) : undefined), { replace: true })
+        if (!torrentParamRef.current) {
+          const t = tParamRef.current
+          if (rel.defaultTorrentId) navigate(watchUrl(target, rel.defaultTorrentId, t !== null ? Number(t) : undefined), { replace: true })
           else setError('No seeded version of this episode on nCore right now.')
         }
-      }).catch((e: unknown) => { if (!cancelled) setError(errorText(e)) })
+        // With a release already playing, a metadata failure only costs the title / Quality list:
+        // it must not cover a working video with the error screen.
+      }).catch((e: unknown) => { if (!cancelled && !torrentParamRef.current) setError(errorText(e)) })
     }
     return () => { cancelled = true }
-  }, [target, torrentParam])
+  }, [target, navigate])
 
   // Leave: save progress, stop the server session.
   useEffect(() => () => {

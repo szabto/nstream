@@ -43,6 +43,8 @@ export interface EpisodeRelease extends Release {
 export interface EpisodeReleasesPayload {
   groups: { resolution: Resolution; releases: EpisodeRelease[] }[]
   defaultTorrentId: string | null
+  /** The episode's TMDB title (null: unknown or TMDB unavailable). */
+  episodeName: string | null
 }
 
 export interface ShowsDeps {
@@ -121,7 +123,8 @@ export function registerShowRoutes(app: FastifyInstance, deps: ShowsDeps): void 
       resolution: g.resolution,
       releases: g.releases.map((r) => asRelease(byId.get(r.torrentId)!)),
     }))
-    return { groups, defaultTorrentId: best?.release.torrentId ?? null }
+    const episodeName = await deps.tmdb.season(id, s).then((x) => x.episodes.find((ep) => ep.number === e)?.name ?? null, () => null)
+    return { groups, defaultTorrentId: best?.release.torrentId ?? null, episodeName }
   })
 
   app.post<{ Params: { id: string; s: string; e: string }; Body: { watched: boolean } }>(

@@ -261,7 +261,9 @@ export class PlaybackManager {
     try {
       // Inside the try: a throw here must release the claim like any other failure.
       settings = this.deps.getSettings()
-      wantFull = (req.storageMode ?? settings.storageMode ?? 'rolling') === 'full'
+      // Episodes always stream (rolling): full mode would download and seed the pack's default
+      // file, and per-episode downloads/seeding are not built yet.
+      wantFull = !req.episode && (req.storageMode ?? settings.storageMode ?? 'rolling') === 'full'
       const prevId = this.byClient.get(clientId)
       const prev = prevId ? this.live.get(prevId) : undefined
       // Same torrent: our claim keeps it open; another one: it closes if nobody else uses it.

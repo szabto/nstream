@@ -6,7 +6,7 @@ import { Ambient } from '../components/Ambient.tsx'
 import { ImdbBadge } from '../components/ImdbBadge.tsx'
 import { ReleasePicker } from '../components/ReleasePicker.tsx'
 import { TrailerModal } from '../components/TrailerModal.tsx'
-import { episodeState, playLabel, seasonPillCount } from '../episodes.ts'
+import { episodeState, knownVersion, playLabel, playTarget, seasonPillCount } from '../episodes.ts'
 import { formatBytes, formatRuntime, tmdbImage } from '../format.ts'
 import { useAutoFocus } from '../nav/useAutoFocus.ts'
 import { episodeCode, watchUrl } from '../player/target.ts'
@@ -68,13 +68,23 @@ export function Show() {
     return () => { cancelled = true }
   }, [id, seasonNo, reload])
 
-  useAutoFocus([page])
+  // Only the first load: a later page update (watched counts) must not move the remote's focus.
+  useAutoFocus([page !== null])
 
-  const toggleWatched = (seasonNo: number, n: number, watched: boolean) => {
-    void api.setEpisodeWatched(id, seasonNo, n, watched).then(() => {
-      setReload((x) => x + 1)
-      return api.show(id).then(setPage)
+  // Updates in place: reloading the list would unmount the focused button (the TV remote's focus
+  // would jump back to the hero).
+  const toggleWatched = (n: number, watched: boolean) => {
+    if (!season) return
+    const sn = season.number
+    void api.setEpisodeWatched(id, sn, n, watched).then((progress) => {
+      setSeason((cur) => cur && cur.number === sn ? { ...cur, episodes: cur.episodes.map((e) => (e.number === n ? { ...e, progress } : e)) } : cur)
+      return api.show(id).then((p) => setPage((cur) => (cur ? { ...cur, nextUp: p.nextUp, watchedCounts: p.watchedCounts } : p)))
     }).catch(() => {})
+  }
+  const heroPlay = () => {
+    if (!page) return
+    const t = playTarget(page.nextUp, page.show.seasons)
+    if (t) navigate(watchUrl({ kind: 'episode', showId: id, season: t.season, number: t.number }, knownVersion(season, t), t.position || undefined))
   }
 
   if (error) return <main className="page"><p className="error">{error}</p></main>
@@ -97,9 +107,7 @@ export function Show() {
             {regular > 0 && <span>{regular} {regular === 1 ? 'season' : 'seasons'}</span>}
           </p>
           <div className="hero__actions">
-            <button className="btn btn--primary" data-autofocus onClick={() => page.nextUp
-              ? navigate(watchUrl({ kind: 'episode', showId: id, season: page.nextUp.season, number: page.nextUp.number }, null, page.nextUp.position || undefined))
-              : setSeasonNo(defaultSeason(s.seasons))}>
+            <button className="btn btn--primary" data-autofocus onClick={heroPlay}>
               ▶ {playLabel(page.nextUp)}
             </button>
             {s.trailerKey && <button ref={trailerBtn} className="btn" onClick={() => setTrailerOpen(true)}>Trailer</button>}
@@ -146,7 +154,7 @@ export function Show() {
                   </button>
                   <div className="episode__actions">
                     {st.available && <button className="btn btn--small" onClick={() => setVersionsFor(versionsFor === e.number ? null : e.number)}>Versions</button>}
-                    <button className="btn btn--small" onClick={() => toggleWatched(season.number, e.number, !st.watched)}>{st.watched ? 'Unwatch' : 'Mark watched'}</button>
+                    <button className="btn btn--small" onClick={() => toggleWatched(e.number, !st.watched)}>{st.watched ? 'Unwatch' : 'Mark watched'}</button>
                   </div>
                   {versionsFor === e.number && <EpisodeVersions showId={id} season={season.number} number={e.number} />}
                 </li>
