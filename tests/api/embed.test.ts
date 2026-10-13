@@ -36,6 +36,12 @@ describe('YouTube embed page', () => {
     expect(res.body).toContain('seekTo(0')
   })
 
+  it('preview mode: the parent page can pause the trailer (moving off a card on the TV)', async () => {
+    const res = await setup().inject({ url: '/embed/youtube/dQw4w9WgXcQ?mode=preview', headers: { host: 'nas:8080' } })
+    expect(res.body).toContain("'nstream-trailer-pause'")
+    expect(res.body).toContain('pauseVideo()')
+  })
+
   it('rejects anything that is not a YouTube video id', async () => {
     const app = setup()
     expect((await app.inject('/embed/youtube/%22%3E%3Cscript%3E')).statusCode).toBe(404)
