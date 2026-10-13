@@ -183,7 +183,9 @@ label { display: grid; gap: 6px; font-size: 14px; }
 .row__arrow--left { left: 0; } .row__arrow--right { right: 0; }
 
 .card { position: relative; flex: 0 0 clamp(120px, 14vw, 200px); aspect-ratio: 2 / 3; border-radius: var(--radius); overflow: hidden; background: var(--bg-elev);
-  scroll-snap-align: start; transition: transform var(--motion-fast) ease-out, box-shadow var(--motion-fast) ease-out; }
+  /* Only the zoom animates (GPU); the focus glow switches at once — an animated box-shadow
+     repainted the card every frame of every remote move on the TV. */
+  scroll-snap-align: start; transition: transform var(--motion-fast) ease-out; }
 .card:hover, .card:focus-visible {
   transform: scale(1.08); z-index: 4;
   box-shadow: 0 16px 34px rgba(0,0,0,.6), 0 0 0 3px var(--accent), 0 0 20px 4px rgba(229,9,20,.55);
@@ -211,8 +213,15 @@ label { display: grid; gap: 6px; font-size: 14px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 16px 8px; margin-top: 24px; }
 .grid .card { flex: none; width: 100%; }
 
-.skeleton-row { height: 260px; margin: 24px 0; border-radius: var(--radius); background: linear-gradient(90deg, #1c1c1c, #262626, #1c1c1c); background-size: 200% 100%; animation: shimmer 1.4s infinite; }
-@keyframes shimmer { to { background-position: -200% 0; } }
+/* The shimmer is a sliding highlight moved with `transform` (GPU-composited): animating
+   `background-position` repainted the whole strip every frame, which made the TV's remote
+   navigation stutter even at rest. */
+.skeleton-row { position: relative; overflow: hidden; height: 260px; margin: 24px 0; border-radius: var(--radius); background: #1c1c1c; }
+.skeleton-row::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255,255,255,.05), transparent);
+  transform: translateX(-100%); animation: shimmer 1.4s infinite; }
+@keyframes shimmer { to { transform: translateX(100%); } }
+/* The infinite-scroll sentinel at the bottom of the home page is nearly always there: no animation. */
+.home__more::after { animation: none; display: none; }
 
 @media (max-width: 640px) {
   .nav { gap: 16px; } .nav__links { gap: 12px; } .toggle span { display: none; }
@@ -431,7 +440,7 @@ body.tv .stats__row { grid-template-columns: 150px 1fr; }
 .home__rows[data-pin-rows] { margin-top: 0; padding-top: 8px; padding-bottom: calc(100vh - var(--hero-h)); }
 .home__rows[data-pin-rows] .row { scroll-margin-top: calc(var(--hero-h) + var(--hero-fade) * .7); scroll-snap-align: start; }
 /* The row in focus (remote) or under the pointer gets a bigger, brighter heading. */
-.home__rows[data-pin-rows] .row__title { color: #cfcfcf; transform-origin: left bottom; transition: transform var(--motion-med) ease-out, color var(--motion-med); }
+.home__rows[data-pin-rows] .row__title { color: #cfcfcf; transform-origin: left bottom; transition: transform var(--motion-med) ease-out; }
 .home__rows[data-pin-rows] .row:focus-within .row__title,
 .home__rows[data-pin-rows] .row:hover .row__title { transform: scale(1.3); color: #fff; }
 /* Mouse wheel / trackpad: rows settle under the hero one at a time. */
