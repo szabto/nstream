@@ -1,0 +1,21 @@
+import type { EpisodeRow, ShowPage } from './api.ts'
+import { episodeCode } from './player/target.ts'
+
+/** The show page's Play button: resume (a position to resume) / next / first episode; null next-up = all watched. */
+export function playLabel(next: ShowPage['nextUp']): string {
+  if (!next) return 'Watch again'
+  const code = episodeCode(next.season, next.number)
+  return next.position > 0 ? `Resume ${code}` : `Play ${code}`
+}
+
+export function episodeState(row: EpisodeRow): { watched: boolean; percent: number | null; available: boolean } {
+  const p = row.progress
+  const watched = p?.watched ?? false
+  const percent = p && !watched && p.duration > 0 && p.position > 0 ? Math.round((p.position / p.duration) * 100) : null
+  return { watched, percent, available: row.available }
+}
+
+/** Season pill badge: "6/10" once some are watched, else the episode count. */
+export function seasonPillCount(watched: number | undefined, episodeCount: number): string {
+  return watched ? `${watched}/${episodeCount}` : String(episodeCount)
+}

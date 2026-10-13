@@ -471,10 +471,20 @@ body:has(.home__rows[data-pin-rows]) .nav--solid { background: linear-gradient(r
 .season-pill:focus-visible { box-shadow: 0 0 0 3px var(--accent); }
 .season-pill__count { font-size: 12px; opacity: .7; }
 .episodes { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
-.episode { display: grid; grid-template-columns: 220px 1fr; gap: 16px; align-items: start; padding: 12px; border-radius: var(--radius); }
-.episode:hover, .episode:focus-visible { background: var(--bg-elev); outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
+.episode { display: grid; grid-template-columns: 1fr auto; gap: 8px 16px; align-items: start; }
+.episode__main { display: grid; grid-template-columns: 220px 1fr; gap: 16px; align-items: start; padding: 12px; border: 0; border-radius: var(--radius);
+  background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.episode__main:hover, .episode__main:focus-visible { background: var(--bg-elev); outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
+.episode__main:disabled { cursor: default; }
+.episode--unavailable .episode__main { opacity: .45; }
+.episode__media { position: relative; display: block; }
+.episode__progress { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: rgba(255,255,255,.25); border-radius: 0 0 4px 4px; overflow: hidden; }
+.episode__progress > span { display: block; height: 100%; background: var(--accent); }
+.episode__check { color: var(--ok); }
+.episode__actions { display: flex; flex-direction: column; gap: 6px; padding-top: 12px; }
+.episode__versions { grid-column: 1 / -1; display: grid; gap: 12px; justify-items: start; padding: 0 12px 12px; }
+.btn--small { padding: 6px 12px; font-size: 13px; }
 .episode__still { width: 220px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 4px; background: var(--bg-elev); display: block; }
 .episode__text { display: grid; gap: 4px; }
 .episode__overview { margin: 4px 0 0; font-size: 14px; line-height: 1.45; color: #ccc; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.show__note { font-size: 13px; }
-@media (max-width: 640px) { .episode { grid-template-columns: 1fr; } .episode__still { width: 100%; } }
+@media (max-width: 640px) { .episode, .episode__main { grid-template-columns: 1fr; } .episode__still { width: 100%; } .episode__actions { flex-direction: row; padding: 0 12px; } }
