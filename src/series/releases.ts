@@ -3,8 +3,11 @@ import type { NcoreClient } from '../ncore/client.ts'
 import { toRelease } from '../ncore/releaseParser.ts'
 import { NCORE_SERIES_CATEGORIES } from '../ncore/types.ts'
 import type { NcoreResult, Release } from '../ncore/types.ts'
-import { classifyRelease } from './episodes.ts'
+import type { RankPrefs } from '../ncore/ranking.ts'
+import { classifyRelease, episodeFiles } from './episodes.ts'
 import type { ReleaseKind } from './episodes.ts'
+import { rankCandidates } from './versions.ts'
+import type { EpisodeVersion } from './versions.ts'
 
 export interface ShowRef {
   id: number
@@ -117,6 +120,74 @@ export class SeriesReleaseService {
     const row = this.db.prepare('SELECT show_id, json FROM series_releases WHERE torrent_id = ?').get(torrentId) as { show_id: number; json: string } | undefined
     return row ? { showId: row.show_id, release: JSON.parse(row.json) as Release } : null
   }
+  /** Releases whose name hint covers `season` (unknown seasons = all). */
+  candidates(showId: number, season: number): SeriesRelease[] {
+    return this.cached(showId).filter((r) => r.seasons === null || r.seasons.includes(season))
+  }
+
+  /**
+   * Reads a release's file list once (downloads its .torrent from nCore — not a tracker
+   * download) and stores its episode → file map. A failure leaves it unread (retried next time).
+   */
+  async readFiles(torrentId: string): Promise<boolean> {
+    const row = this.db.prepare('SELECT download_url, files_checked_at FROM series_releases WHERE torrent_id = ?').get(torrentId) as { download_url: string; files_checked_at: number | null } | undefined
+    if (!row) return false
+    if (row.files_checked_at !== null) return true
+    let files: { path: string; length: number }[]
+    try {
+      files = await this.parseFiles(await this.ncore.downloadTorrent(row.download_url))
+    } catch {
+      return false
+    }
+    const eps = episodeFiles(files ?? [])
+    this.db.exec('BEGIN')
+    try {
+      this.db.prepare('DELETE FROM series_files WHERE torrent_id = ?').run(torrentId)
+      const ins = this.db.prepare('INSERT INTO series_files (torrent_id, file_index, season, number, size, path) VALUES (?, ?, ?, ?, ?, ?)')
+      for (const e of eps) ins.run(torrentId, e.fileIndex, e.season, e.number, e.size, e.path)
+      this.db.prepare('UPDATE series_releases SET files_checked_at = ? WHERE torrent_id = ?').run(this.now(), torrentId)
+      this.db.exec('COMMIT')
+    } catch (err) {
+      this.db.exec('ROLLBACK')
+      throw err
+    }
+    return true
+  }
+
+  /** Reads the file lists of the season's best `limit` unread candidates, one at a time. */
+  async prepareSeason(showId: number, season: number, prefs: RankPrefs, limit = 6): Promise<void> {
+    const read = new Set((this.db.prepare('SELECT torrent_id FROM series_releases WHERE show_id = ? AND files_checked_at IS NOT NULL').all(showId) as { torrent_id: string }[]).map((r) => r.torrent_id))
+    const todo = rankCandidates(this.candidates(showId, season), prefs).filter((r) => !read.has(r.release.torrentId)).slice(0, limit)
+    for (const r of todo) await this.readFiles(r.release.torrentId)
+  }
+
+  /** Every release of the show whose file list has this episode (seeded or not), in list order. */
+  versions(showId: number, season: number, number: number): EpisodeVersion[] {
+    return this.seasonVersions(showId, season).get(number) ?? []
+  }
+
+  /** Episode number → its versions, for one season. */
+  seasonVersions(showId: number, season: number): Map<number, EpisodeVersion[]> {
+    const rows = this.db.prepare(
+      `SELECT f.number, f.file_index, f.size, r.json, r.kind, r.seasons FROM series_files f JOIN series_releases r ON r.torrent_id = f.torrent_id
+       WHERE r.show_id = ? AND f.season = ? ORDER BY r.rowid, f.number`,
+    ).all(showId, season) as unknown as (Row & { number: number; file_index: number; size: number })[]
+    const out = new Map<number, EpisodeVersion[]>()
+    for (const row of rows) {
+      const s = toSeries(row)
+      const list = out.get(row.number) ?? []
+      list.push({ release: s.release, kind: s.kind, fileIndex: row.file_index, sizeBytes: row.size })
+      out.set(row.number, list)
+    }
+    return out
+  }
+
+  /** The file of (season, number) in a release, or null. */
+  fileFor(torrentId: string, season: number, number: number): number | null {
+    const row = this.db.prepare('SELECT file_index FROM series_files WHERE torrent_id = ? AND season = ? AND number = ?').get(torrentId, season, number) as { file_index: number } | undefined
+    return row?.file_index ?? null
+  }
+
 }
 
 /** parse-torrent's file list (torrent order — the order WebTorrent's `torrent.files` keeps). */
