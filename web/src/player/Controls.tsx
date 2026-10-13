@@ -28,6 +28,8 @@ interface Props {
   panel: Panel
   onPanelChange: (panel: Panel) => void
   onBack: () => void
+  /** Episodes: ⏭ next episode (absent: no button). */
+  onNextEpisode?: () => void
   onFullscreen: () => void
   onQuality: (torrentId: string) => void
   onAudio: (index: number) => void
@@ -107,6 +109,7 @@ export function Controls(p: Props) {
           <button className="icon-btn" data-play-pause onClick={() => (paused ? media?.play() : media?.pause())} aria-label={paused ? 'Play' : 'Pause'}>{paused ? '▶' : '❚❚'}</button>
           <button className="icon-btn" onClick={() => seek(time - 10)} aria-label="Back 10 seconds">↺10</button>
           <button className="icon-btn" onClick={() => seek(time + 10)} aria-label="Forward 10 seconds">10↻</button>
+          {p.onNextEpisode && <button className="icon-btn" onClick={p.onNextEpisode} aria-label="Next episode">⏭</button>}
           {!p.tv && media?.canVolume !== false && (
             <>
               <button className="icon-btn" onClick={() => media?.setMuted(!muted)} aria-label="Mute">{muted || volume === 0 ? '🔇' : '🔊'}</button>

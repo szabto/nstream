@@ -492,3 +492,10 @@ body:has(.home__rows[data-pin-rows]) .nav--solid { background: linear-gradient(r
 .episode__text { display: grid; gap: 4px; }
 .episode__overview { margin: 4px 0 0; font-size: 14px; line-height: 1.45; color: #ccc; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 @media (max-width: 640px) { .episode, .episode__main { grid-template-columns: 1fr; } .episode__still { width: 100%; } .episode__actions { flex-direction: row; padding: 0 12px; } }
+
+/* Episode end card (next episode / back to the show). */
+.end-card { position: absolute; right: 48px; bottom: 120px; z-index: 30; display: grid; gap: 8px; justify-items: start; max-width: 420px;
+  padding: 20px 24px; border-radius: var(--radius); background: rgba(20, 20, 20, .92); box-shadow: 0 12px 40px rgba(0, 0, 0, .6); }
+.end-card__label { color: var(--muted); font-size: 13px; text-transform: uppercase; letter-spacing: .06em; }
+.end-card__title { font-size: 20px; }
+@media (max-width: 640px) { .end-card { right: 16px; left: 16px; bottom: 96px; } }
