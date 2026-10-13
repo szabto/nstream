@@ -139,6 +139,7 @@ export function App() {
         <Route path="/browse/:kind/:id" element={<GridRoute />} />
         <Route path="/movie/:id" element={<MovieRoute />} />
         <Route path="/show/:id" element={<ShowRoute />} />
+        <Route path="/watch/show/:showId/:season/:episode" element={<Player />} />
         <Route path="/watch/:id" element={<Player />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

@@ -29,6 +29,13 @@ const startSchema = {
     properties: {
       tmdbId: { type: 'integer' },
       torrentId: { type: 'string', minLength: 1 },
+      fileIndex: { type: 'integer', minimum: 0 },
+      episode: {
+        type: 'object',
+        required: ['season', 'number'],
+        additionalProperties: false,
+        properties: { season: { type: 'integer', minimum: 0 }, number: { type: 'integer', minimum: 1 } },
+      },
       audioIndex: { type: ['integer', 'null'] },
       subtitleId: { type: ['string', 'null'] },
       startAt: { type: 'number', minimum: 0 },

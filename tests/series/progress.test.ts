@@ -1,0 +1,51 @@
+import { describe, it, expect } from 'vitest'
+import { openDb } from '../../src/db/index.ts'
+import { EpisodeProgressStore } from '../../src/series/progress.ts'
+import type { EpisodeProgress } from '../../src/series/progress.ts'
+import { nextUp } from '../../src/series/nextUp.ts'
+
+const key = { showId: 1399, season: 2, number: 5 }
+
+describe('EpisodeProgressStore', () => {
+  it('saves per episode; watched at 90 %, sticky; per season and per show', () => {
+    let now = 1
+    const store = new EpisodeProgressStore(openDb(':memory:'), () => now++)
+    store.save({ ...key, torrentId: '1', fileIndex: 77, position: 600, duration: 3000 })
+    store.save({ showId: 1399, season: 2, number: 6, position: 2900, duration: 3000 })
+    store.save({ showId: 1399, season: 2, number: 6, position: 10, duration: 3000 })
+    store.save({ showId: 82856, season: 1, number: 1, position: 5, duration: 100 })
+    expect(store.get(key)).toMatchObject({ position: 600, watched: false, torrentId: '1', fileIndex: 77 })
+    expect(store.get({ ...key, number: 6 })).toMatchObject({ position: 10, watched: true })
+    expect([...store.forSeason(1399, 2).keys()].sort()).toEqual([5, 6])
+    expect(store.forShow(1399).map((p) => p.number)).toEqual([6, 5])
+    expect(store.watchedCounts(1399)).toEqual(new Map([[2, 1]]))
+    store.setWatched(key, true)
+    expect(store.get(key)?.watched).toBe(true)
+    store.setWatched(key, false)
+    expect(store.get(key)).toMatchObject({ watched: false, position: 0 })
+    expect(store.get({ ...key, number: 9 })).toBeNull()
+  })
+})
+
+const p = (season: number, number: number, position: number, watched: boolean, updatedAt: number): EpisodeProgress =>
+  ({ showId: 1, season, number, torrentId: null, fileIndex: null, position, duration: 3000, watched, updatedAt })
+const seasons = [{ number: 1, episodeCount: 3 }, { number: 2, episodeCount: 2 }, { number: 0, episodeCount: 4 }]
+
+describe('nextUp', () => {
+  it('nothing watched: the first episode of the first regular season', () => {
+    expect(nextUp([], seasons)).toEqual({ season: 1, number: 1, position: 0 })
+  })
+  it('the latest episode, unfinished: resume it', () => {
+    expect(nextUp([p(1, 2, 700, false, 9), p(1, 1, 3000, true, 5)], seasons)).toEqual({ season: 1, number: 2, position: 700 })
+  })
+  it('the latest one finished: the next one, across a season boundary', () => {
+    expect(nextUp([p(1, 2, 3000, true, 9)], seasons)).toEqual({ season: 1, number: 3, position: 0 })
+    expect(nextUp([p(1, 3, 3000, true, 9)], seasons)).toEqual({ season: 2, number: 1, position: 0 })
+  })
+  it('the last episode finished: null', () => {
+    expect(nextUp([p(2, 2, 3000, true, 9)], seasons)).toBeNull()
+  })
+  it('a just-started episode (< 60 s) counts as not started: plays from 0', () => {
+    expect(nextUp([p(1, 2, 20, false, 9)], seasons)).toEqual({ season: 1, number: 2, position: 0 })
+  })
+})

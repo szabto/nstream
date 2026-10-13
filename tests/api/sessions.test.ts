@@ -44,6 +44,15 @@ describe('session API', () => {
     expect(bad.statusCode).toBe(400)
   })
 
+  it('POST /api/sessions accepts an episode; an incomplete one is rejected', async () => {
+    const { app, manager } = setup()
+    const ok = await app.inject({ method: 'POST', url: '/api/sessions', payload: { tmdbId: 1399, torrentId: '42', episode: { season: 1, number: 2 } } })
+    expect(ok.statusCode).toBe(200)
+    expect(manager.start).toHaveBeenCalledWith({ tmdbId: 1399, torrentId: '42', episode: { season: 1, number: 2 } })
+    const bad = await app.inject({ method: 'POST', url: '/api/sessions', payload: { tmdbId: 1399, torrentId: '42', episode: { season: 1 } } })
+    expect(bad.statusCode).toBe(400)
+  })
+
   it('serves playlist, segments and subtitles with proper content types', async () => {
     const { app } = setup()
     const pl = await app.inject('/stream/s1/index.m3u8')

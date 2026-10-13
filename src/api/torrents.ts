@@ -65,7 +65,8 @@ export function registerTorrentRoutes(app: FastifyInstance, deps: TorrentsDeps):
     const bytesFor = (e: CacheEntry): number => live.get(e.torrentId) ?? e.bytes
 
     const [sessionRows, torrentRows, seedingRows, cached] = await Promise.all([
-      Promise.all(sessions.map(async (x) => ({ ...x, title: await titleFor(x.tmdbId) }))),
+      // An episode session carries a TV id: not a movie to look up (the release name shows instead).
+      Promise.all(sessions.map(async (x) => ({ ...x, title: await titleFor(x.episode ? null : x.tmdbId) }))),
       Promise.all(liveTorrents.map(async (t) => ({ ...t, title: await titleFor(t.tmdbId) }))),
       Promise.all(seeding.map(async (t) => ({ ...t, title: await titleFor(t.tmdbId) }))),
       Promise.all(
