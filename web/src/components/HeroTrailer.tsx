@@ -4,12 +4,12 @@ import { trailerEmbedUrl } from './TrailerModal.tsx'
 
 /** Focus/hover must stay on a movie this long before its trailer starts. */
 const DWELL_MS = 2000
-const keys = new Map<number, Promise<string | null>>()
-const trailerKey = (id: number) => {
-  let k = keys.get(id)
+const keys = new Map<string, Promise<string | null>>()
+const trailerKey = (id: number, kind: 'movie' | 'show') => {
+  let k = keys.get(`${kind}-${id}`)
   if (!k) {
-    k = api.trailer(id).then((r) => r.key, () => null)
-    keys.set(id, k)
+    k = api.trailer(id, kind).then((r) => r.key, () => null)
+    keys.set(`${kind}-${id}`, k)
   }
   return k
 }
@@ -19,7 +19,7 @@ const trailerKey = (id: number) => {
  * YouTube trailer plays muted behind the hero text; moving on stops it. Never focusable, never
  * clickable — the remote can't get stuck in it — and it only plays while the hero is on screen.
  */
-export function HeroTrailer({ movieId }: { movieId: number }) {
+export function HeroTrailer({ movieId, kind = 'movie' }: { movieId: number; kind?: 'movie' | 'show' }) {
   const ref = useRef<HTMLDivElement>(null)
   const frame = useRef<HTMLIFrameElement>(null)
   const [visible, setVisible] = useState(true)
@@ -40,13 +40,13 @@ export function HeroTrailer({ movieId }: { movieId: number }) {
     if (!visible) return
     let cancelled = false
     const t = setTimeout(() => {
-      void trailerKey(movieId).then((k) => { if (!cancelled) setKey(k) })
+      void trailerKey(movieId, kind).then((k) => { if (!cancelled) setKey(k) })
     }, DWELL_MS)
     return () => {
       cancelled = true
       clearTimeout(t)
     }
-  }, [movieId, visible])
+  }, [movieId, kind, visible])
 
   // The embed page reports when the video really plays (src/api/embed.ts): only then fade it in.
   useEffect(() => {

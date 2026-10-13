@@ -10,6 +10,8 @@ import type { SetupDeps } from './api/setup.ts'
 import { registerBrowseRoutes } from './api/browse.ts'
 import type { BrowseDeps } from './api/browse.ts'
 import { registerMovieRoutes } from './api/movies.ts'
+import { registerShowRoutes } from './api/shows.ts'
+import type { ShowsDeps } from './api/shows.ts'
 import type { MoviesDeps } from './api/movies.ts'
 import { registerSessionRoutes } from './api/sessions.ts'
 import { registerTorrentRoutes } from './api/torrents.ts'
@@ -26,6 +28,7 @@ export interface AppDeps {
   setup: SetupDeps
   browse: BrowseDeps
   movies: MoviesDeps
+  shows: ShowsDeps
   playback: { manager: PlaybackManager }
   torrents: TorrentsDeps
   downloads: DownloadsDeps
@@ -156,6 +159,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   registerSetupRoutes(app, deps.setup)
   registerBrowseRoutes(app, deps.browse)
   registerMovieRoutes(app, deps.movies)
+  registerShowRoutes(app, deps.shows)
   registerSessionRoutes(app, deps.playback)
   registerTorrentRoutes(app, deps.torrents)
   registerDownloadRoutes(app, deps.downloads)

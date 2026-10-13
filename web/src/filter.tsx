@@ -1,6 +1,7 @@
 import { createContext, useContext, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { CardMovie } from './api.ts'
+import { passesAvailability } from './media.ts'
 
 interface FilterValue {
   onlyAvailable: boolean
@@ -29,7 +30,7 @@ export function FilterProvider({ children }: { children: ReactNode }) {
       /* storage unavailable — keep in-memory value */
     }
   }
-  const apply = <T extends CardMovie>(items: T[]): T[] => (onlyAvailable ? items.filter((i) => i.availability?.available) : items)
+  const apply = <T extends CardMovie>(items: T[]): T[] => items.filter((i) => passesAvailability(i, onlyAvailable))
   return <FilterContext.Provider value={{ onlyAvailable, setOnlyAvailable, apply }}>{children}</FilterContext.Provider>
 }
 

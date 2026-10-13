@@ -72,6 +72,10 @@ const MIGRATIONS: string[] = [
   CREATE TABLE imdb_meta (id INTEGER PRIMARY KEY CHECK (id = 1), imported_at INTEGER NOT NULL);
   CREATE TABLE tmdb_imdb (tmdb_id INTEGER PRIMARY KEY, imdb_id TEXT, fetched_at INTEGER NOT NULL);
   `,
+  // TMDB TV → IMDb ids (TV and movie TMDB ids overlap, so a separate table). Additive.
+  `
+  CREATE TABLE tmdb_tv_imdb (tmdb_id INTEGER PRIMARY KEY, imdb_id TEXT, fetched_at INTEGER NOT NULL);
+  `,
 ]
 
 export function openDb(file: string): Db {

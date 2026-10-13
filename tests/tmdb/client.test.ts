@@ -102,5 +102,69 @@ describe('TmdbClient', () => {
     expect(g).toMatchObject({ 'vote_average.gte': '7.5', 'vote_count.gte': '200', 'vote_count.lte': '3000', sort_by: 'vote_average.desc' })
     expect(sh).toMatchObject({ 'with_runtime.lte': '90', 'with_runtime.gte': '60', sort_by: 'popularity.desc' })
   })
-})
+  it('tv lists and genre discovery map shows with kind "show"', async () => {
+    const show = { id: 1399, name: 'Trónok harca', original_name: 'Game of Thrones', first_air_date: '2011-04-17', overview: 'o', poster_path: '/p.jpg', backdrop_path: '/b.jpg', vote_average: 8.5, genre_ids: [18] }
+    const { client, urls } = setup('abc', { '/3/trending/tv/week': { results: [show] }, '/3/tv/popular': { results: [show] }, '/3/discover/tv': { results: [show] } })
+    const [s] = await client.tvList('trending')
+    expect(s).toEqual({ id: 1399, title: 'Trónok harca', originalTitle: 'Game of Thrones', year: 2011, overview: 'o', posterPath: '/p.jpg', backdropPath: '/b.jpg', rating: 8.5, genreIds: [18], kind: 'show' })
+    await client.tvList('popular', 2)
+    await client.discoverTvGenre(80, 3)
+    expect(urls.map((u) => u.pathname)).toEqual(['/3/trending/tv/week', '/3/tv/popular', '/3/discover/tv'])
+    expect(urls[1].searchParams.get('page')).toBe('2')
+    expect(Object.fromEntries(urls[2].searchParams)).toMatchObject({ with_genres: '80', sort_by: 'popularity.desc', page: '3' })
+  })
 
+  it('tvGenres reads the TV genre list', async () => {
+    const { client, urls } = setup('abc', { '/3/genre/tv/list': { genres: [{ id: 80, name: 'Krimi' }] } })
+    expect(await client.tvGenres()).toEqual([{ id: 80, name: 'Krimi' }])
+    expect(urls[0].pathname).toBe('/3/genre/tv/list')
+  })
+
+  it('showDetails maps seasons, specials last, IMDb id, trailer and years', async () => {
+    const { client, urls } = setup('abc', {
+      '/3/tv/1399': {
+        id: 1399, name: 'Trónok harca', original_name: 'Game of Thrones', first_air_date: '2011-04-17', last_air_date: '2019-05-19', in_production: false,
+        overview: 'o', poster_path: null, backdrop_path: '/b.jpg', vote_average: 8.5, genres: [{ id: 18, name: 'Dráma' }],
+        external_ids: { imdb_id: 'tt0944947' },
+        credits: { cast: [{ name: 'Emilia Clarke', character: 'Daenerys', profile_path: null }] },
+        videos: { results: [{ site: 'YouTube', type: 'Trailer', key: 'KPLWWIOCOOQ' }] },
+        seasons: [
+          { season_number: 0, name: 'Specials', episode_count: 15, air_date: '2010-12-05', poster_path: null },
+          { season_number: 1, name: '1. évad', episode_count: 10, air_date: '2011-04-17', poster_path: '/s1.jpg' },
+          { season_number: 2, name: '2. évad', episode_count: 10, air_date: '2012-04-01', poster_path: null },
+        ],
+      },
+    })
+    const d = await client.showDetails(1399)
+    expect(d).toMatchObject({ kind: 'show', title: 'Trónok harca', year: 2011, lastYear: 2019, inProduction: false, imdbId: 'tt0944947', trailerKey: 'KPLWWIOCOOQ' })
+    expect(d.seasons.map((s) => s.number)).toEqual([1, 2, 0])
+    expect(d.seasons[0]).toEqual({ number: 1, name: '1. évad', episodeCount: 10, airYear: 2011, posterPath: '/s1.jpg' })
+    expect(urls[0].searchParams.get('append_to_response')).toBe('credits,videos,external_ids')
+  })
+
+  it('season maps episodes', async () => {
+    const { client, urls } = setup('abc', {
+      '/3/tv/1399/season/1': {
+        season_number: 1, name: '1. évad', overview: 'so',
+        episodes: [{ episode_number: 1, name: 'Közeleg a tél', overview: 'eo', still_path: '/e1.jpg', runtime: 62, air_date: '2011-04-17', vote_average: 8.1 }],
+      },
+    })
+    expect(await client.season(1399, 1)).toEqual({
+      showId: 1399, number: 1, name: '1. évad', overview: 'so',
+      episodes: [{ number: 1, name: 'Közeleg a tél', overview: 'eo', stillPath: '/e1.jpg', runtime: 62, airDate: '2011-04-17', rating: 8.1 }],
+    })
+    expect(urls[0].pathname).toBe('/3/tv/1399/season/1')
+  })
+
+  it('searchMulti returns movies and shows, drops people', async () => {
+    const { client } = setup('abc', {
+      '/3/search/multi': { results: [
+        { media_type: 'movie', id: 603, title: 'Mátrix', original_title: 'The Matrix', release_date: '1999-03-31', vote_average: 8.2, genre_ids: [] },
+        { media_type: 'tv', id: 1399, name: 'Trónok harca', original_name: 'Game of Thrones', first_air_date: '2011-04-17', vote_average: 8.5, genre_ids: [] },
+        { media_type: 'person', id: 1, name: 'Keanu Reeves' },
+      ] },
+    })
+    const r = await client.searchMulti('  Mátrix ')
+    expect(r.map((x) => [x.id, x.kind ?? 'movie'])).toEqual([[603, 'movie'], [1399, 'show']])
+  })
+})

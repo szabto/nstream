@@ -12,8 +12,11 @@ import type { StorageMode, StorageStats } from '../../src/torrent/engine.ts'
 import type { WindowInfo } from '../../src/torrent/rolling.ts'
 import type { Settings } from '../../src/settings/settings.ts'
 import type { MovieDetails } from '../../src/tmdb/client.ts'
+import type { ShowPage } from '../../src/api/shows.ts'
+import type { Episode, SeasonDetails, ShowDetails } from '../../src/tmdb/client.ts'
 
 export type { DownloadBadge, DownloadInfo, DownloadRowPayload, DownloadState }
+export type { Episode, SeasonDetails, ShowDetails, ShowPage }
 export type { GenreTile, GridPage, HomePage, CardMovie, Row, ReleasesPayload, Progress, PlaybackStatus, SessionInfo, Settings, MovieDetails, TorrentsPayload, ActiveSession, LiveTorrent, SeedingTorrent, StorageMode, StorageStats, WindowInfo, Availability }
 export type { Release } from '../../src/ncore/types.ts'
 export type { ReleaseGroup } from '../../src/ncore/ranking.ts'
@@ -67,8 +70,10 @@ export const api = {
   clearCache: () => request<{ removed: string[] }>('POST', '/api/cache/clear'),
   home: (offset = 0) => request<HomePage>('GET', `/api/browse/home?offset=${offset}`),
   grid: (kind: string, id: string, page: number) => request<GridPage>('GET', `/api/browse/grid/${encodeURIComponent(kind)}/${encodeURIComponent(id)}?page=${page}`),
-  genres: () => request<GenreTile[]>('GET', '/api/browse/genres'),
-  trailer: (id: number) => request<{ key: string | null }>('GET', `/api/browse/trailer/${id}`),
+  genres: () => request<{ movie: GenreTile[]; tv: GenreTile[] }>('GET', '/api/browse/genres'),
+  trailer: (id: number, kind: 'movie' | 'show' = 'movie') => request<{ key: string | null }>('GET', `/api/browse/trailer/${id}${kind === 'show' ? '?kind=show' : ''}`),
+  show: (id: number) => request<ShowPage>('GET', `/api/shows/${id}`),
+  season: (id: number, n: number) => request<SeasonDetails>('GET', `/api/shows/${id}/season/${n}`),
   search: (q: string) => request<{ results: CardMovie[]; recent: string[] }>('GET', `/api/search?q=${encodeURIComponent(q)}`),
   recordSearch: (q: string) => request<{ ok: true }>('POST', '/api/search/history', { q }),
   movie: (id: number) => request<MoviePage>('GET', `/api/movies/${id}`),
