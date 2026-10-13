@@ -52,6 +52,12 @@ export interface OpenedTorrent {
   files: TorrentFileEntry[]
   videoIndex: number
   video: StreamableFile
+  /** Any file of the torrent (season packs); `video` is file(videoIndex). Throws for a bad index. */
+  file(index: number): StreamableFile
+  /** Full mode: download this file too (plus its head/tail first). Rolling mode: no-op — windows drive it. */
+  ensureFile(index: number): void
+  /** Size, download progress and piece map of one file. */
+  fileStats(index: number): { length: number; progress: number; pieceMap: number[] }
   subtitles: { index: number; name: string }[]
   mode: StorageMode
   /** Read-ahead (s) the rolling window was opened with (later settings changes don't apply to it). */
@@ -65,9 +71,10 @@ export interface OpenedTorrent {
    * Moves `owner`'s playback window (rolling mode: fetch [pos, pos + read-ahead], keep from
    * pos − keep-behind, evict what no window or reader needs). Every viewer of a shared torrent
    * has its own window (owner = session id); the torrent keeps their union. A no-op in full
-   * mode, where the whole file downloads.
+   * mode, where the whole file downloads. `fileIndex` (default: the video file) is the file the
+   * owner plays.
    */
-  setWindow(positionSec: number, durationSec: number, owner?: string): void
+  setWindow(positionSec: number, durationSec: number, owner?: string, fileIndex?: number): void
   /** Drops `owner`'s window (its session ended). */
   clearWindow(owner: string): void
   /** `owner`'s window (rolling mode, once a position is known), else null. */
@@ -98,6 +105,10 @@ const DEFAULT_MEMORY_LIMIT = 2048 * 1024 * 1024
 export const HEAD_TAIL_BYTES = 10 * 1024 * 1024
 
 const VIDEO_EXT = /\.(mkv|mp4|m4v|avi|m2ts|ts|mov|wmv|webm|mpg)$/i
+
+export function isVideoFile(name: string): boolean {
+  return VIDEO_EXT.test(name)
+}
 const SUB_EXT = /\.(srt|ass|ssa|vtt)$/i
 
 export function pickVideoFile(files: TorrentFileEntry[]): number {
@@ -244,6 +255,13 @@ export class TorrentEngine {
     const first = Math.floor(video.offset / pl)
     const last = Math.floor((video.offset + video.length - 1) / pl)
     const n = Math.max(1, Math.ceil(this.headTailBytes / pl))
+    const spans = t.files.map((f) => ({ offset: f.offset, length: f.length }))
+    const pieceSpan = (f: { offset: number; length: number }): [number, number] => [Math.floor(f.offset / pl), Math.floor((f.offset + Math.max(0, f.length - 1)) / pl)]
+    const fileAt = (index: number) => {
+      const f = Number.isInteger(index) ? t.files[index] : undefined
+      if (!f) throw new Error('No such file in torrent')
+      return f
+    }
 
     let rolling: RollingController | null = null
     if (mode === 'rolling') {
@@ -251,6 +269,8 @@ export class TorrentEngine {
       rolling = new RollingController(t as unknown as RollingTorrent, store, {
         fileOffset: video.offset,
         fileLength: video.length,
+        files: spans,
+        defaultFile: videoIndex,
         readAheadSec: opts.readAheadSec ?? 60,
         keepBehindSec: opts.keepBehindSec ?? 60,
         headTailPieces: n,
@@ -277,7 +297,24 @@ export class TorrentEngine {
       video: {
         name: video.name,
         length: video.length,
-        createReadStream: (range) => (rolling ? rollingStream(t, video, rolling, range) : video.createReadStream(range)),
+        createReadStream: (range) => (rolling ? rollingStream(t, video, rolling, range, videoIndex) : video.createReadStream(range)),
+      },
+      file: (index) => {
+        const f = fileAt(index)
+        return { name: f.name, length: f.length, createReadStream: (range) => (rolling ? rollingStream(t, f, rolling, range, index) : f.createReadStream(range)) }
+      },
+      ensureFile: (index) => {
+        if (rolling) return
+        const f = fileAt(index)
+        f.select(0)
+        const [a, b] = pieceSpan(f)
+        t.select(a, Math.min(b, a + n - 1), 1)
+        t.select(Math.max(a, b - n + 1), b, 1)
+      },
+      fileStats: (index) => {
+        const f = fileAt(index)
+        const [a, b] = pieceSpan(f)
+        return { length: f.length, progress: f.progress, pieceMap: computePieceMap((i) => t.bitfield.get(i), a, b) }
       },
       subtitles: subs.map((index) => ({ index, name: files[index].name })),
       readFile: async (index) => Buffer.from(await t.files[index].arrayBuffer()),
@@ -304,7 +341,7 @@ export class TorrentEngine {
       addPeer: (addr) => {
         t.addPeer(addr)
       },
-      setWindow: (positionSec, durationSec, owner) => rolling?.setWindow(positionSec, durationSec, owner),
+      setWindow: (positionSec, durationSec, owner, fileIndex) => rolling?.setWindow(positionSec, durationSec, owner, fileIndex),
       clearWindow: (owner) => rolling?.clearWindow(owner),
       windowInfo: (owner) => rolling?.windowInfo(owner) ?? null,
       setMemoryLimit: (bytes) => hybrid?.setMemoryLimit(bytes),
@@ -340,10 +377,10 @@ type FileIter = AsyncIterator<Uint8Array> & { _startPiece?: number; _endPiece?: 
  * [cursor, cursor + read-ahead] the rolling controller selects and protects as it advances.
  * A read that ends short (a piece vanished under it) errors instead of silently truncating.
  */
-function rollingStream(t: WTTorrent, video: WTTorrent['files'][number], rolling: RollingController, range: ByteRange): Readable {
+function rollingStream(t: WTTorrent, video: WTTorrent['files'][number], rolling: RollingController, range: ByteRange, fileIndex: number): Readable {
   const end = Math.min(range.end, video.length - 1)
   const expected = Math.max(0, end - range.start + 1)
-  const reader = rolling.openReader(range.start, end)
+  const reader = rolling.openReader(range.start, end, fileIndex)
   const iterator = (video as unknown as { [Symbol.asyncIterator](o: ByteRange): FileIter })[Symbol.asyncIterator]({ start: range.start, end })
   if (typeof iterator._startPiece === 'number' && typeof iterator._endPiece === 'number') {
     t._deselect(iterator._startPiece, iterator._endPiece, true)

@@ -39,21 +39,30 @@ export const info: MediaInfo = {
 export type FakeTorrent = OpenedTorrent & {
   counters: { received: number; uploaded: number; progress: number }
   setWindow: ReturnType<typeof vi.fn>
+  ensureFile: ReturnType<typeof vi.fn>
   clearWindow: ReturnType<typeof vi.fn>
   setMemoryLimit: ReturnType<typeof vi.fn>
 }
 
 export function fakeTorrent(key: string, dir: string, mode: 'rolling' | 'full' = 'full'): FakeTorrent {
   const counters = { received: 6, uploaded: 4, progress: 0.1 }
+  const files = [{ name: 'movie.mkv', path: 'M/movie.mkv', length: 100 }, { name: 'movie.hun.srt', path: 'M/movie.hun.srt', length: 10 }]
   return {
     key, infoHash: `hash-${key}`, dir, mode, readAheadSec: 60, torrentFile: Buffer.from(`torrent-${key}`), counters,
     setWindow: vi.fn(),
     clearWindow: vi.fn(),
     windowInfo: () => null,
     setMemoryLimit: vi.fn(),
-    files: [{ name: 'movie.mkv', path: 'M/movie.mkv', length: 100 }, { name: 'movie.hun.srt', path: 'M/movie.hun.srt', length: 10 }],
+    files,
     videoIndex: 0,
     video: { name: 'movie.mkv', length: 100, createReadStream: () => Readable.from([Buffer.alloc(1)]) },
+    file: (i: number) => {
+      const f = files[i]
+      if (!f) throw new Error('No such file in torrent')
+      return { name: f.name, length: f.length, createReadStream: () => Readable.from([Buffer.alloc(1)]) }
+    },
+    ensureFile: vi.fn(),
+    fileStats: (i: number) => ({ length: files[i]?.length ?? 0, progress: counters.progress, pieceMap: new Array(100).fill(0.5) }),
     subtitles: [{ index: 1, name: 'movie.hun.srt' }],
     readFile: async () => Buffer.from('1\n00:00:01,000 --> 00:00:02,000\nSzia\n'),
     stats: () => ({
