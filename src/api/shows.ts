@@ -162,5 +162,4 @@ export function registerShowRoutes(app: FastifyInstance, deps: ShowsDeps): void 
     const best = pickEpisodeVersion(deps.series.versions(id, n.season, n.number), deps.getPrefs(), lastTorrent(deps.episodes.forShow(id)))
     return { next: best ? { ...n, name, torrentId: best.release.torrentId } : null }
   })
-  
 }
