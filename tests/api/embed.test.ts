@@ -23,10 +23,17 @@ describe('YouTube embed page', () => {
     expect(res.body).toContain('referrerpolicy="strict-origin-when-cross-origin"')
   })
 
-  it('preview mode: muted, no controls, looping', async () => {
+  it('preview mode: IFrame API player — muted, no controls, no playlist; loops itself and tells the parent when it plays', async () => {
     const res = await setup().inject({ url: '/embed/youtube/dQw4w9WgXcQ?mode=preview', headers: { host: 'nas:8080' } })
-    const u = new URL(/<iframe[^>]+src="([^"]+)"/.exec(res.body)![1].replaceAll('&amp;', '&'))
-    expect(Object.fromEntries(u.searchParams)).toMatchObject({ autoplay: '1', mute: '1', controls: '0', loop: '1', playlist: 'dQw4w9WgXcQ' })
+    expect(res.statusCode).toBe(200)
+    expect(res.body).toContain('https://www.youtube.com/iframe_api')
+    expect(res.body).toContain("videoId: 'dQw4w9WgXcQ'")
+    expect(res.body).toMatch(/controls: 0/)
+    expect(res.body).toMatch(/mute: 1/)
+    expect(res.body).not.toContain('playlist')
+    expect(res.body).toContain("origin: 'http://nas:8080'")
+    expect(res.body).toContain("type: 'nstream-trailer'")
+    expect(res.body).toContain('seekTo(0')
   })
 
   it('rejects anything that is not a YouTube video id', async () => {

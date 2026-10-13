@@ -419,3 +419,5 @@ body.tv .stats__row { grid-template-columns: 150px 1fr; }
 /* Mouse wheel / trackpad: rows settle under the hero one at a time. */
 html:has(.home__rows[data-pin-rows]) { scroll-snap-type: y proximity; }
 @media (prefers-reduced-motion: reduce) { .hero__backdrop { animation: none; } }
+/* Horizontal snapping honours the row's side gutter (otherwise the first card snaps to the screen edge). */
+.row__track { scroll-padding-inline: var(--gutter); }
