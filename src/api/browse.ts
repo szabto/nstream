@@ -63,6 +63,10 @@ export interface BrowseDeps {
 }
 
 const LISTS: readonly ListKind[] = ['trending', 'popular', 'top_rated', 'now_playing']
+/** TMDB TV genres with nothing to watch from nCore (News, Talk, Soap): no home row, no genre tile. */
+const SKIP_TV_GENRES = new Set([10763, 10767, 10766])
+const watchableTvGenres = (gs: { id: number; name: string }[]) => gs.filter((g) => !SKIP_TV_GENRES.has(g.id))
+
 const TV_LISTS: readonly TvListKind[] = ['trending', 'popular', 'top_rated']
 /** TMDB pages a grid may scroll through. */
 const MAX_GRID_PAGE = 50
@@ -126,7 +130,7 @@ export function registerBrowseRoutes(app: FastifyInstance, deps: BrowseDeps): vo
     const offset = Math.max(0, Math.floor(Number(req.query.offset)) || 0)
     const pageSize = deps.homePageSize ?? 8
     const genres = await tmdb.genres().catch(() => [])
-    const tvGenres = await tmdb.tvGenres().catch(() => [])
+    const tvGenres = watchableTvGenres(await tmdb.tvGenres().catch(() => []))
     const specs: RowSpec[] = [
       { id: 'continue', title: t.continue, seeAll: null, local: true, load: () => summariesFor(progress.continueWatching().map((p) => p.tmdbId)) },
       ...LISTS.map((kind) => ({ id: kind, title: t[kind], seeAll: `/browse/list/${kind}`, load: () => tmdb.list(kind) })),
@@ -221,7 +225,7 @@ export function registerBrowseRoutes(app: FastifyInstance, deps: BrowseDeps): vo
     }
     const [movie, tv] = await Promise.all([
       tiles(tmdb.genres(), (id) => tmdb.discoverGenre(id)),
-      tiles(tmdb.tvGenres().catch(() => []), (id) => tmdb.discoverTvGenre(id)),
+      tiles(tmdb.tvGenres().then(watchableTvGenres, () => []), (id) => tmdb.discoverTvGenre(id)),
     ])
     return { movie, tv }
   })

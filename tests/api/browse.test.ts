@@ -31,7 +31,7 @@ function setup(failAll = false, opts: { homePageSize?: number; imdb?: { forTmdb:
     search: vi.fn(async () => [m(7)]),
     tvList: vi.fn(async (kind: string) => { if (failAll) throw new NotConfiguredError(); return [s(1399), s(kind === 'popular' ? 1400 : 1401)] }),
     discoverTvGenre: vi.fn(async (id: number) => { if (failAll) throw new NotConfiguredError(); return [s(2000 + id)] }),
-    tvGenres: vi.fn(async () => { if (failAll) throw new NotConfiguredError(); return [{ id: 80, name: 'Krimi' }] }),
+    tvGenres: vi.fn(async () => { if (failAll) throw new NotConfiguredError(); return [{ id: 80, name: 'Krimi' }, { id: 10763, name: 'News' }] }),
     searchMulti: vi.fn(async () => [m(7), s(1399)]),
     showDetails: vi.fn(async (id: number) => ({ ...s(id), kind: 'show' as const, imdbId: 'tt0944947', genres: [], cast: [], trailerKey: 'KPLWWIOCOOQ' as string | null, lastYear: 2019, inProduction: false, seasons: [] })),
     details: vi.fn(async (id: number) => ({ ...m(id), imdbId: null, runtime: 100, genres: [], cast: [], trailerKey: null as string | null })),
@@ -170,6 +170,7 @@ describe('browse API', () => {
     expect(tv).toMatchObject({ title: 'Népszerű sorozatok', seeAll: '/browse/tvlist/popular' })
     expect(tv.items[0].kind).toBe('show')
     const krimi = rows.find((r) => r.id === 'tvgenre-80')!
+    expect(ids).not.toContain('tvgenre-10763') // News / Talk / Soap: nothing to watch from nCore
     expect(krimi).toMatchObject({ title: 'Krimi (sorozatok)', seeAll: '/browse/tvgenre/80' })
   })
 
