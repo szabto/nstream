@@ -12,6 +12,7 @@ import { Home } from './pages/Home.tsx'
 import { Genres } from './pages/Genres.tsx'
 import { Grid } from './pages/Grid.tsx'
 import { Movie } from './pages/Movie.tsx'
+import { Show } from './pages/Show.tsx'
 import { Player } from './pages/Player.tsx'
 import { Search } from './pages/Search.tsx'
 import { ServerSetup } from './pages/ServerSetup.tsx'
@@ -22,6 +23,11 @@ import { Torrents } from './pages/Torrents.tsx'
 function GridRoute() {
   const { kind, id } = useParams()
   return <Grid key={`${kind}/${id}`} />
+}
+
+function ShowRoute() {
+  const { id } = useParams()
+  return <Show key={id} />
 }
 
 function MovieRoute() {
@@ -132,6 +138,7 @@ export function App() {
         <Route path="/genres" element={<Genres />} />
         <Route path="/browse/:kind/:id" element={<GridRoute />} />
         <Route path="/movie/:id" element={<MovieRoute />} />
+        <Route path="/show/:id" element={<ShowRoute />} />
         <Route path="/watch/:id" element={<Player />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

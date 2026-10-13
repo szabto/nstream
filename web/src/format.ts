@@ -26,7 +26,7 @@ export function formatSpeed(bytesPerSec: number): string {
   return `${Math.round(bytesPerSec / 1024)} KB/s`
 }
 
-export function tmdbImage(path: string | null, size: 'w185' | 'w342' | 'w500' | 'w780' | 'w1280' | 'original'): string | null {
+export function tmdbImage(path: string | null, size: 'w185' | 'w300' | 'w342' | 'w500' | 'w780' | 'w1280' | 'original'): string | null {
   return path ? `https://image.tmdb.org/t/p/${size}${path}` : null
 }
 
