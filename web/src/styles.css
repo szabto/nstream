@@ -435,3 +435,5 @@ html:has(.home__rows[data-pin-rows]) { scroll-snap-type: y proximity; }
 @media (prefers-reduced-motion: reduce) { .hero__backdrop { animation: none; } }
 /* Horizontal snapping honours the row's side gutter (otherwise the first card snaps to the screen edge). */
 .row__track { scroll-padding-inline: var(--gutter); }
+/* Room above the cards for the focused card's 1.08 zoom + ring: the track clips vertically too. */
+.row__track { padding-top: 24px; margin-top: -16px; }
