@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
 import Hls from 'hls.js'
 import { ApiError, api } from '../api.ts'
-import type { Availability, PlaybackStatus, ReleaseGroup, SessionInfo, StorageMode } from '../api.ts'
+import type { Availability, NextEpisode, PlaybackStatus, ReleaseGroup, SessionInfo, StorageMode } from '../api.ts'
 import { apiUrl, isTizen } from '../apiBase.ts'
 import { formatSpeed } from '../format.ts'
 import { keyAction } from '../nav/tvKeys.ts'
@@ -17,7 +17,8 @@ import { avMedia, videoMedia } from '../player/media.ts'
 import type { MediaControl } from '../player/media.ts'
 import { avAudioIndex, avTextIndex } from '../player/nativeTracks.ts'
 import { leaveSession } from '../player/sessionFlow.ts'
-import { backUrl, episodeTitle, playerTarget, watchUrl } from '../player/target.ts'
+import { backUrl, episodeTitle, playerTarget, sessionPlaysTarget, watchUrl } from '../player/target.ts'
+import { NextEpisodeCard } from '../player/NextEpisodeCard.tsx'
 import { StatsPanel } from '../player/StatsPanel.tsx'
 import { statsVisible } from '../player/stats.ts'
 import { CueList, SubtitleFeeder } from '../player/subtitles.ts'
@@ -131,6 +132,10 @@ export function Player() {
   /** The last start was refused by the server's transcode limit: what was asked (to retry without transcoding). */
   const [limitHit, setLimitHit] = useState<{ opts: StartOpts; forced: boolean } | null>(null)
   const [controlsVisible, setControlsVisible] = useState(true)
+  // Episodes: the next one (undefined: resolving, null: none) and the end card's state.
+  const [nextEp, setNextEp] = useState<NextEpisode | null | undefined>(undefined)
+  const [endDismissed, setEndDismissed] = useState(false)
+  const endCardRef = useRef(false)
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   // Read by the hide-timer callback below, which fires asynchronously and must see whichever
   // panel is open *then*, not whatever `panel` happened to be when the timer was scheduled.
@@ -335,6 +340,24 @@ export function Player() {
     }
     return () => { cancelled = true }
   }, [target, navigate])
+
+  // A new episode: resolve its next one again, and the end card starts fresh.
+  useEffect(() => { setNextEp(undefined); setEndDismissed(false) }, [target])
+  // Only once the target episode's own session plays (its torrent decides "same pack").
+  const sessionTorrent = session && sessionPlaysTarget(session, target) ? session.torrentId : undefined
+  useEffect(() => {
+    if (target.kind !== 'episode' || !sessionTorrent) return
+    let cancelled = false
+    api.nextEpisode(target.showId, target.season, target.number, sessionTorrent)
+      .then((r) => { if (!cancelled) setNextEp(r.next) }, () => { if (!cancelled) setNextEp(null) })
+    return () => { cancelled = true }
+  }, [target, sessionTorrent])
+  const playNext = useCallback(() => {
+    if (target.kind !== 'episode' || !nextEp) return
+    navigate(watchUrl({ kind: 'episode', showId: target.showId, season: nextEp.season, number: nextEp.number }, nextEp.torrentId), { replace: true })
+  }, [target, nextEp, navigate])
+  const backToShow = useCallback(() => navigate(backUrl(target)), [target, navigate])
+  const onEndCardVisible = useCallback((v: boolean) => { endCardRef.current = v }, [])
 
   // Leave: save progress, stop the server session.
   useEffect(() => () => {
@@ -548,6 +571,8 @@ export function Player() {
     const action = keyAction(e)
 
     if (action === 'back') {
+      // Back on the end card cancels it (for this episode) and keeps watching.
+      if (endCardRef.current && !endDismissed) { setEndDismissed(true); endCardRef.current = false; e.preventDefault(); return }
       const backAction = playerBackAction(!!panel, controlsVisible)
       if (backAction === 'close-panel') { setPanel(null); e.preventDefault(); return }
       if (document.fullscreenElement) { void document.exitFullscreen(); e.preventDefault(); return }
@@ -643,6 +668,12 @@ export function Player() {
         </div>
       )}
 
+      {session && target.kind === 'episode' && sessionPlaysTarget(session, target) && (
+        // Keyed per episode: a fresh card (countdown, "already advanced" flag) for every episode.
+        <NextEpisodeCard key={`${target.season}x${target.number}`} media={media} duration={session.duration} next={nextEp} dismissed={endDismissed}
+          onVisibleChange={onEndCardVisible} onPlayNext={playNext} onBackToShow={backToShow} />
+      )}
+
       {session && (
         <Controls
           media={media}
@@ -663,6 +694,7 @@ export function Player() {
           panel={panel}
           onPanelChange={setPanel}
           onBack={back}
+          onNextEpisode={nextEp && sessionPlaysTarget(session, target) ? playNext : undefined}
           onFullscreen={toggleFullscreen}
           onQuality={onQuality}
           onAudio={onAudio}

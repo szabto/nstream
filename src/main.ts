@@ -90,7 +90,7 @@ const app = buildApp({
     engine.setUploadLimit(uploadLimitBytesPerSec(s))
     manager.downloads.pump() // maxActiveDownloads may have grown
   } },
-  browse: { tmdb, progress, history, db, imdb, imdbTv, getLang: () => settings.get().lang },
+  browse: { tmdb, progress, history, db, imdb, imdbTv, episodes, getLang: () => settings.get().lang },
   movies: { tmdb, releases, progress, db, imdb, getPrefs },
   shows: { tmdb, imdb: imdbTv, series, episodes, getPrefs },
   playback: { manager },

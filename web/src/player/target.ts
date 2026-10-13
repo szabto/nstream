@@ -27,3 +27,12 @@ export function episodeCode(season: number, number: number): string {
 export function episodeTitle(show: string, season: number, number: number, name: string | null): string {
   return [show, episodeCode(season, number), name].filter(Boolean).join(' · ')
 }
+
+/**
+ * Whether the session is the target episode's own. Right after moving to the next episode the
+ * old one keeps playing until the new session starts: its end must not drive the new episode's
+ * end card (that would skip the new episode).
+ */
+export function sessionPlaysTarget(session: { episode: { season: number; number: number } | null } | null, target: PlayerTarget): boolean {
+  return target.kind === 'episode' && !!session?.episode && session.episode.season === target.season && session.episode.number === target.number
+}

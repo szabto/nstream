@@ -59,7 +59,9 @@ export class EpisodeProgressStore {
     const prev = this.get(k)
     this.write({
       ...k, torrentId: prev?.torrentId ?? null, fileIndex: prev?.fileIndex ?? null,
-      position: watched ? (prev?.position ?? 0) : 0, duration: prev?.duration ?? 0, watched, updatedAt: this.now(),
+      position: watched ? (prev?.position ?? 0) : 0, duration: prev?.duration ?? 0, watched,
+      // Marking watched moves the show on (next-up after it); unwatching is a correction, not activity.
+      updatedAt: watched ? this.now() : (prev?.updatedAt ?? 0),
     })
     return this.get(k)!
   }
@@ -79,6 +81,12 @@ export class EpisodeProgressStore {
   watchedCounts(showId: number): Map<number, number> {
     const rows = this.db.prepare('SELECT season, COUNT(*) AS n FROM episode_progress WHERE show_id = ? AND watched = 1 GROUP BY season').all(showId) as { season: number; n: number }[]
     return new Map(rows.map((r) => [r.season, r.n]))
+  }
+
+  /** Shows with recent activity, newest first (unwatch corrections, time 0, are not activity). */
+  recentShows(limit = 20): { showId: number; updatedAt: number }[] {
+    const rows = this.db.prepare('SELECT show_id, MAX(updated_at) AS at FROM episode_progress WHERE updated_at > 0 GROUP BY show_id ORDER BY at DESC LIMIT ?').all(limit) as { show_id: number; at: number }[]
+    return rows.map((r) => ({ showId: r.show_id, updatedAt: r.at }))
   }
 
   private write(p: EpisodeProgress): void {

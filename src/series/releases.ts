@@ -1,4 +1,5 @@
 import type { Db } from '../db/index.ts'
+import { NcoreAuthError } from '../errors.ts'
 import type { NcoreClient } from '../ncore/client.ts'
 import { toRelease } from '../ncore/releaseParser.ts'
 import { NCORE_SERIES_CATEGORIES } from '../ncore/types.ts'
@@ -156,7 +157,9 @@ export class SeriesReleaseService {
     let files: { path: string; length: number }[]
     try {
       files = await this.parseFiles(await this.queued(() => this.ncore.downloadTorrent(row.download_url)))
-    } catch {
+    } catch (err) {
+      // Login trouble must reach the user (re-login), not look like "no episodes".
+      if (err instanceof NcoreAuthError) throw err
       return false
     }
     const eps = episodeFiles(files ?? [])

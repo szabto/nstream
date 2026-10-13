@@ -12,13 +12,13 @@ import type { StorageMode, StorageStats } from '../../src/torrent/engine.ts'
 import type { WindowInfo } from '../../src/torrent/rolling.ts'
 import type { Settings } from '../../src/settings/settings.ts'
 import type { MovieDetails } from '../../src/tmdb/client.ts'
-import type { EpisodeRelease, EpisodeReleasesPayload, EpisodeRow, SeasonPage, ShowPage } from '../../src/api/shows.ts'
+import type { EpisodeRelease, EpisodeReleasesPayload, EpisodeRow, NextEpisode, SeasonPage, ShowPage } from '../../src/api/shows.ts'
 import type { EpisodeProgress } from '../../src/series/progress.ts'
 import type { Episode, SeasonDetails, ShowDetails } from '../../src/tmdb/client.ts'
 
 export type { DownloadBadge, DownloadInfo, DownloadRowPayload, DownloadState }
 export type { Episode, SeasonDetails, ShowDetails, ShowPage }
-export type { EpisodeProgress, EpisodeRelease, EpisodeReleasesPayload, EpisodeRow, SeasonPage }
+export type { EpisodeProgress, EpisodeRelease, EpisodeReleasesPayload, EpisodeRow, NextEpisode, SeasonPage }
 export type { GenreTile, GridPage, HomePage, CardMovie, Row, ReleasesPayload, Progress, PlaybackStatus, SessionInfo, Settings, MovieDetails, TorrentsPayload, ActiveSession, LiveTorrent, SeedingTorrent, StorageMode, StorageStats, WindowInfo, Availability }
 export type { Release } from '../../src/ncore/types.ts'
 export type { ReleaseGroup } from '../../src/ncore/ranking.ts'
@@ -77,6 +77,7 @@ export const api = {
   show: (id: number) => request<ShowPage>('GET', `/api/shows/${id}`),
   season: (id: number, n: number) => request<SeasonPage>('GET', `/api/shows/${id}/season/${n}`),
   episodeReleases: (id: number, s: number, e: number) => request<EpisodeReleasesPayload>('GET', `/api/shows/${id}/episode/${s}/${e}/releases`),
+  nextEpisode: (id: number, s: number, e: number, torrentId: string) => request<{ next: NextEpisode | null }>('GET', `/api/shows/${id}/episode/${s}/${e}/next?torrent=${encodeURIComponent(torrentId)}`),
   setEpisodeWatched: (id: number, s: number, e: number, watched: boolean) => request<EpisodeProgress>('POST', `/api/shows/${id}/episode/${s}/${e}/watched`, { watched }),
   search: (q: string) => request<{ results: CardMovie[]; recent: string[] }>('GET', `/api/search?q=${encodeURIComponent(q)}`),
   recordSearch: (q: string) => request<{ ok: true }>('POST', '/api/search/history', { q }),

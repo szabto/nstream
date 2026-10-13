@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import { openDb } from '../../src/db/index.ts'
 import { SeriesReleaseService } from '../../src/series/releases.ts'
 import { got, res } from '../helpers/series.ts'
+import { NcoreAuthError } from '../../src/errors.ts'
 
 const pack = JSON.parse(fs.readFileSync(new URL('../fixtures/got-pack-files.json', import.meta.url), 'utf8')) as { files: { path: string; length: number }[] }
 const prefs = { lang: 'hu' as const, maxResolution: '1080p' as const, showAll: false }
@@ -114,5 +115,14 @@ describe('nCore load', () => {
     ;(svc as unknown as { ncore: { search: typeof search } }).ncore.search = search
     await Promise.all([svc.refreshIfStale(got), svc.refreshIfStale(got), svc.refreshIfStale(got)])
     expect(search).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('nCore auth', () => {
+  it('an nCore auth error while reading a file list is not swallowed', async () => {
+    const { svc, downloadTorrent } = setup()
+    await svc.refresh(got)
+    downloadTorrent.mockRejectedValueOnce(new NcoreAuthError())
+    await expect(svc.prepareSeason(1399, 2, prefs)).rejects.toBeInstanceOf(NcoreAuthError)
   })
 })
