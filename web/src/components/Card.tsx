@@ -4,6 +4,7 @@ import { downloadBadge } from '../downloadLabel.ts'
 import { tmdbImage } from '../format.ts'
 import { ImdbBadge } from './ImdbBadge.tsx'
 import { cardHref, isShow } from '../media.ts'
+import { continueLabel } from '../episodes.ts'
 
 export function Card({
   movie,
@@ -48,6 +49,7 @@ export function Card({
       {a && !dl && <span className={`card__avail ${a.available ? 'is-on' : 'is-off'}`}>{a.available ? 'Available' : 'Unavailable'}</span>}
       {dl && <span className={`card__avail card__download${movie.download?.state === 'complete' ? ' is-on' : ''}`}>{dl}</span>}
       <span className="card__imdb"><ImdbBadge imdb={movie.imdb} tmdbRating={movie.rating} /></span>
+      {movie.episode && <span className="card__episode">{continueLabel(movie.episode)}</span>}
       {pct > 0 && <span className="card__progress"><span style={{ width: `${pct}%` }} /></span>}
       <span className="card__meta">
         <strong>{movie.title}</strong>

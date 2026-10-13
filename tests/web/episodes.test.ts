@@ -1,5 +1,5 @@
 import { it, expect } from 'vitest'
-import { episodeState, knownVersion, playLabel, playTarget, seasonPillCount } from '../../web/src/episodes.ts'
+import { continueLabel, episodeState, heroPlayHref, knownVersion, playLabel, playTarget, seasonPillCount } from '../../web/src/episodes.ts'
 
 const row = (o: object) => ({ number: 1, name: 'n', overview: '', stillPath: null, runtime: 50, airDate: null, rating: 0, progress: null, available: true, defaultTorrentId: 'p', sizeBytes: 1, ...o })
 
@@ -34,4 +34,16 @@ it('the hero Play uses the loaded season\'s default version when it is that seas
   expect(knownVersion(season as never, { season: 2, number: 6 })).toBeNull()
   expect(knownVersion(season as never, { season: 3, number: 1 })).toBeNull()
   expect(knownVersion(null, { season: 2, number: 5 })).toBeNull()
+})
+
+it('continue card label', () => {
+  expect(continueLabel({ season: 2, number: 5, position: 2280, duration: 3000 })).toBe('S02E05 · 12 min left')
+  expect(continueLabel({ season: 2, number: 6, position: 0, duration: 0 })).toBe('Next: S02E06')
+  expect(continueLabel({ season: 2, number: 5, position: 2990, duration: 3000 })).toBe('S02E05 · 1 min left')
+})
+
+it('hero Play target', () => {
+  expect(heroPlayHref({ id: 603 })).toBe('/movie/603?play=1')
+  expect(heroPlayHref({ id: 1399, kind: 'show', episode: null })).toBe('/show/1399')
+  expect(heroPlayHref({ id: 1399, kind: 'show', episode: { season: 2, number: 5, position: 2280, duration: 3000 } })).toBe('/watch/show/1399/2/5')
 })
