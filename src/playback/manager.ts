@@ -1,4 +1,5 @@
 import crypto from 'node:crypto'
+import { subtitlesForFile } from './subtitleFiles.ts'
 import path from 'node:path'
 import { NotFoundError, TranscodeLimitError } from '../errors.ts'
 import type { ProgressStore } from '../library/progress.ts'
@@ -162,9 +163,10 @@ function remuxPlan(keyframes: number[] | null | undefined, info: MediaInfo): Rem
   return longest > MAX_REMUX_SEGMENT ? null : { starts, firstKeyframe: kf[0] }
 }
 
-function externalSubtitleTracks(t: OpenedTorrent): SubtitleTrack[] {
+function externalSubtitleTracks(t: OpenedTorrent, fileIndex: number): SubtitleTrack[] {
+  const mine = new Set(subtitlesForFile(t.files, t.subtitles.map((s) => s.index), fileIndex))
   return t.subtitles
-    .filter((s) => /\.(srt|vtt)$/i.test(s.name))
+    .filter((s) => mine.has(s.index) && /\.(srt|vtt)$/i.test(s.name))
     .map((s) => ({
       id: `ext-${s.index}`,
       index: s.index,
@@ -311,7 +313,7 @@ export class PlaybackManager {
     const { id, entry } = session
     const media = await this.mediaInfo(entry, `${this.deps.internalBaseUrl}/internal/file/${id}`)
     session.info = media
-    session.subtitles = [...media.subtitles, ...externalSubtitleTracks(entry.torrent)]
+    session.subtitles = [...media.subtitles, ...externalSubtitleTracks(entry.torrent, entry.torrent.videoIndex)]
 
     const audioIndex = req.audioIndex !== undefined ? req.audioIndex : pickAudio(media.audio, settings.lang)
     const chosenSub = req.subtitleId ? session.subtitles.find((s) => s.id === req.subtitleId) : undefined
