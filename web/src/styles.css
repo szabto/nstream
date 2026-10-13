@@ -437,3 +437,8 @@ html:has(.home__rows[data-pin-rows]) { scroll-snap-type: y proximity; }
 .row__track { scroll-padding-inline: var(--gutter); }
 /* Room above the cards for the focused card's 1.08 zoom + ring: the track clips vertically too. */
 .row__track { padding-top: 24px; margin-top: -16px; }
+/* Home: the sticky hero runs edge to edge — the nav stays see-through over it (never the solid
+   scrolled bar that cut off the image's top) and the page scrollbar doesn't eat the right edge. */
+html:has(.home__rows[data-pin-rows]) { scrollbar-width: none; }
+html:has(.home__rows[data-pin-rows])::-webkit-scrollbar { display: none; }
+body:has(.home__rows[data-pin-rows]) .nav--solid { background: linear-gradient(rgba(0,0,0,.7), rgba(0,0,0,0)); }
