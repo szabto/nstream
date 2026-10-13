@@ -177,6 +177,12 @@ export function registerBrowseRoutes(app: FastifyInstance, deps: BrowseDeps): vo
     return { title, items: annotate(db, progress, items), nextPage: items.length > 0 && page < MAX_GRID_PAGE ? page + 1 : null }
   })
 
+  /** Just the YouTube trailer key (TV/home background preview); details are cached, so this is cheap. */
+  app.get<{ Params: { id: string } }>('/api/browse/trailer/:id', async (req): Promise<{ key: string | null }> => {
+    const key = await tmdb.details(Number(req.params.id)).then((d) => d.trailerKey, () => null)
+    return { key }
+  })
+
   app.get('/api/browse/genres', async (): Promise<GenreTile[]> => {
     const genres = await tmdb.genres()
     const tops = await Promise.allSettled(genres.map((g) => tmdb.discoverGenre(g.id)))

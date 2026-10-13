@@ -131,5 +131,14 @@ describe('browse API', () => {
     const body = (await app.inject('/api/browse/genres')).json()
     expect(body).toEqual([{ id: 28, name: 'Akció', backdropPath: '/b.jpg' }, { id: 99, name: 'Dokumentum', backdropPath: '/b.jpg' }])
   })
+
+  it('trailer: the movie\'s YouTube key, null when it has none or TMDB fails', async () => {
+    const { app, tmdb } = setup()
+    tmdb.details.mockResolvedValueOnce({ ...m(5), imdbId: null, runtime: 100, genres: [], cast: [], trailerKey: 'dQw4w9WgXcQ' })
+    expect((await app.inject('/api/browse/trailer/5')).json()).toEqual({ key: 'dQw4w9WgXcQ' })
+    expect((await app.inject('/api/browse/trailer/6')).json()).toEqual({ key: null })
+    tmdb.details.mockRejectedValueOnce(new Error('down'))
+    expect((await app.inject('/api/browse/trailer/7')).json()).toEqual({ key: null })
+  })
 })
 
