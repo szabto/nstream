@@ -38,8 +38,15 @@ export function pickEpisodeVersion(versions: EpisodeVersion[], prefs: RankPrefs,
   return [...withinMax(seeded, (v) => v.release, prefs)].sort((a, b) => cmp(a.release, b.release) || Number(a.kind === 'episode') - Number(b.kind === 'episode'))[0]
 }
 
-/** File-list reading order for a season: seeded first, then the default ranking. */
+/**
+ * File-list reading order for a season, following the default rule: seeded first, then within
+ * the max resolution (an over-max pack is only a fallback), then language / resolution / seeders.
+ */
 export function rankCandidates(rs: SeriesRelease[], prefs: RankPrefs): SeriesRelease[] {
   const cmp = compare(prefs)
-  return [...rs].sort((a, b) => Number(b.release.seeders > 0) - Number(a.release.seeders > 0) || cmp(a.release, b.release))
+  const fits = (r: Release) => resRank(r.parsed.resolution) >= resRank(prefs.maxResolution)
+  return [...rs].sort((a, b) =>
+    Number(b.release.seeders > 0) - Number(a.release.seeders > 0) ||
+    Number(fits(b.release)) - Number(fits(a.release)) ||
+    cmp(a.release, b.release))
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { pickEpisodeVersion } from '../../src/series/versions.ts'
+import { pickEpisodeVersion, rankCandidates } from '../../src/series/versions.ts'
 import type { EpisodeVersion } from '../../src/series/versions.ts'
 import { toRelease } from '../../src/ncore/releaseParser.ts'
 import { res } from '../helpers/series.ts'
@@ -31,5 +31,13 @@ describe('pickEpisodeVersion', () => {
 
   it('no seeded version: null', () => {
     expect(pickEpisodeVersion([v('x', 'Show.S01.1080p', 0, 'season')], prefs)).toBeNull()
+  })
+})
+
+describe('rankCandidates', () => {
+  it('reads releases within the max resolution before over-max ones (they hold the default version)', () => {
+    const s = (id: string, name: string, seeders: number) => ({ release: toRelease(res(id, name, seeders, 'hdser_hun')), kind: 'season' as const, seasons: [1] })
+    const ranked = rankCandidates([s('uhd1', 'Show.S01.2160p', 90), s('uhd2', 'Show.S01.2160p', 80), s('hd', 'Show.S01.1080p', 5), s('dead', 'Show.S01.1080p', 0), s('sd', 'Show.S01.720p', 50)], prefs)
+    expect(ranked.map((r) => r.release.torrentId)).toEqual(['hd', 'sd', 'uhd1', 'uhd2', 'dead'])
   })
 })
