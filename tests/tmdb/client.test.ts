@@ -88,4 +88,19 @@ describe('TmdbClient', () => {
     expect(await setup('abc', {}, 200).client.validateKey('abc')).toBe(true)
     expect(await setup('abc', {}, 401).client.validateKey('bad')).toBe(false)
   })
+
+  it('collections: discover queries for decades, hidden gems and short films, cached per page', async () => {
+    const one = { results: [{ id: 9, title: 'X', original_title: 'X', release_date: '1985-01-01', overview: '', poster_path: null, backdrop_path: null, vote_average: 8, genre_ids: [] }] }
+    const { client, urls } = setup('abc', { '/3/discover/movie': one })
+    expect((await client.collection('decade-1980', 2))[0].id).toBe(9)
+    await client.collection('decade-1980', 2)
+    await client.collection('gems')
+    await client.collection('short')
+    expect(urls).toHaveLength(3)
+    const [d, g, sh] = urls.map((u) => Object.fromEntries(u.searchParams))
+    expect(d).toMatchObject({ 'primary_release_date.gte': '1980-01-01', 'primary_release_date.lte': '1989-12-31', sort_by: 'vote_count.desc', page: '2' })
+    expect(g).toMatchObject({ 'vote_average.gte': '7.5', 'vote_count.gte': '200', 'vote_count.lte': '3000', sort_by: 'vote_average.desc' })
+    expect(sh).toMatchObject({ 'with_runtime.lte': '90', 'with_runtime.gte': '60', sort_by: 'popularity.desc' })
+  })
 })
+

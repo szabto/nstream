@@ -83,6 +83,25 @@ function toDetails(r: Raw, overview: string): MovieDetails {
   }
 }
 
+export const COLLECTION_IDS = ['decade-1980', 'decade-1990', 'decade-2000', 'gems', 'short'] as const
+export type CollectionId = (typeof COLLECTION_IDS)[number]
+
+const decade = (from: number): Record<string, string> => ({
+  'primary_release_date.gte': `${from}-01-01`,
+  'primary_release_date.lte': `${from + 9}-12-31`,
+  sort_by: 'vote_count.desc',
+})
+
+/** /discover parameters per curated collection. */
+const COLLECTIONS: Record<CollectionId, Record<string, string>> = {
+  'decade-1980': decade(1980),
+  'decade-1990': decade(1990),
+  'decade-2000': decade(2000),
+  // Highly rated but not widely voted on.
+  gems: { 'vote_average.gte': '7.5', 'vote_count.gte': '200', 'vote_count.lte': '3000', sort_by: 'vote_average.desc' },
+  short: { 'with_runtime.lte': '90', 'with_runtime.gte': '60', 'vote_count.gte': '300', sort_by: 'popularity.desc' },
+}
+
 export class TmdbClient {
   private readonly opts: TmdbClientOptions
   private readonly fetchFn: FetchLike
@@ -113,6 +132,11 @@ export class TmdbClient {
       { with_genres: String(genreId), sort_by: 'popularity.desc', 'vote_count.gte': '100', page: String(page) },
       LIST_TTL,
     )
+  }
+
+  /** Curated home rows / grids built on /discover (see COLLECTIONS). */
+  collection(id: CollectionId, page = 1): Promise<MovieSummary[]> {
+    return this.cachedList(`collection:${id}:${page}`, '/3/discover/movie', { ...COLLECTIONS[id], page: String(page) }, LIST_TTL)
   }
 
   search(query: string, page = 1): Promise<MovieSummary[]> {
