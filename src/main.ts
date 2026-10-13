@@ -14,6 +14,8 @@ import { TorrentEngine } from './torrent/engine.ts'
 import { CacheIndex } from './playback/cacheIndex.ts'
 import { PlaybackManager } from './playback/manager.ts'
 import { DownloadStore } from './playback/downloads.ts'
+import { ImdbRatings } from './library/imdbRatings.ts'
+import { ImdbScores } from './library/imdbScores.ts'
 
 const fatal = (err: unknown): never => {
   console.error(`nStream cannot start: ${err instanceof Error ? err.message : String(err)}`)
@@ -50,6 +52,8 @@ const ncore = new NcoreClient({
 })
 const tmdb = new TmdbClient({ db, getKey: () => settings.get().tmdbKey, getLang: () => settings.get().lang })
 const progress = new ProgressStore(db)
+const imdbRatings = new ImdbRatings({ db })
+const imdb = new ImdbScores({ db, ratings: imdbRatings, details: (id) => tmdb.details(id) })
 const history = new SearchHistory(db)
 const releases = new ReleaseService(db, ncore)
 const getPrefs = () => {
@@ -78,8 +82,8 @@ const app = buildApp({
     engine.setUploadLimit(uploadLimitBytesPerSec(s))
     manager.downloads.pump() // maxActiveDownloads may have grown
   } },
-  browse: { tmdb, progress, history, db, getLang: () => settings.get().lang },
-  movies: { tmdb, releases, progress, db, getPrefs },
+  browse: { tmdb, progress, history, db, imdb, getLang: () => settings.get().lang },
+  movies: { tmdb, releases, progress, db, imdb, getPrefs },
   playback: { manager },
   torrents: { manager, cache, getSettings: () => settings.get(), tmdb },
   downloads: { downloads: manager.downloads, tmdb },
@@ -96,6 +100,10 @@ setInterval(() => {
 app.log.info({ encoder: encoderProbe.profile, secretStore: secretStore.kind }, 'transcode encoder / secret store')
 if (encoderProbe.warning) app.log.warn(encoderProbe.warning)
 await app.listen({ port: config.port, host: config.host })
+// IMDb ratings: official daily dataset, re-checked every 6 h (downloads only when a day old).
+const refreshImdb = () => imdbRatings.refreshIfStale().catch((err: unknown) => app.log.warn({ err: errText(err) }, 'IMDb ratings refresh failed'))
+void refreshImdb()
+setInterval(() => void refreshImdb(), 6 * 3600_000).unref()
 // Full-mode torrents keep seeding across restarts (needs nCore for the .torrent; runs in the background).
 // Then the background downloads (a complete one is already seeding by then).
 void manager.restoreSeeding().then(() => manager.restoreDownloads())

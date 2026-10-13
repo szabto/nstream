@@ -4,7 +4,6 @@ import { createFocusDebouncer, pickAmbientMovie } from '../ambient.ts'
 import type { FocusDebouncer } from '../ambient.ts'
 import { api } from '../api.ts'
 import type { CardMovie } from '../api.ts'
-import { Ambient } from '../components/Ambient.tsx'
 import { Hero } from '../components/Hero.tsx'
 import { Row } from '../components/Row.tsx'
 import { useAutoFocus } from '../nav/useAutoFocus.ts'
@@ -41,9 +40,10 @@ export function Home() {
 
   return (
     <main className="home">
-      <Ambient movie={ambientMovie} />
+      {/* No full-screen ambient layer here: the sticky hero has its own backdrop, and a second,
+          differently cropped copy behind the rows showed a seam at the hero's edge. */}
       {hero && <Hero movie={ambientMovie ?? hero} />}
-      <div className={hero ? 'home__rows' : 'home__rows home__rows--nohero'}>
+      <div className={hero ? 'home__rows' : 'home__rows home__rows--nohero'} data-pin-rows={hero ? '' : undefined}>
         {rows.map((r, i) => (
           <Row key={r.id} row={r} autoFocusFirst={!hero && i === 0} onFocusMovie={(m) => debouncerRef.current?.set(m)} />
         ))}

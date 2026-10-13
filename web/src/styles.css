@@ -395,3 +395,64 @@ body.tv .stats__row { grid-template-columns: 150px 1fr; }
 .category-tile:hover img, .category-tile:focus-visible img, .category-tile:focus img { transform: scale(1.05); filter: brightness(.75); }
 .category-tile__text { position: absolute; inset: auto 0 0; padding: 14px; }
 .category-tile__text strong { font-size: 20px; }
+
+/* ---- home hero background trailer -------------------------------------- */
+.hero__trailer { position: absolute; inset: 0; overflow: hidden; pointer-events: none; opacity: 0; transition: opacity var(--motion-slow) ease-out; }
+.hero__trailer.is-on { opacity: 1; }
+/* Cover the hero box with a 16:9 player (cropping the sides or top/bottom, never letterboxing). */
+.hero__trailer iframe { position: absolute; top: 50%; left: 50%; border: 0; pointer-events: none;
+  width: max(100%, calc(min(80vh, 760px) * 16 / 9)); aspect-ratio: 16 / 9; transform: translate(-50%, -50%); }
+@media (prefers-reduced-motion: reduce) { .hero__trailer { display: none; } }
+
+/* ---- home: sticky hero, one row in focus under it ------------------------ */
+.home { --hero-h: max(340px, 56vh); }
+.home { --hero-fade: 56px; }
+.home .hero { position: sticky; top: 0; z-index: 5; height: var(--hero-h); background: var(--bg); }
+/* A soft band under the hero: cards scrolling up under it fade out instead of being cut off. */
+.home .hero::after { content: ''; position: absolute; left: 0; right: 0; top: 100%; height: var(--hero-fade); pointer-events: none;
+  background: linear-gradient(var(--bg) 0%, rgba(20,20,20,.65) 35%, rgba(20,20,20,0) 75%); }
+.home .hero__backdrop, .home .hero__trailer { overflow: hidden; }
+.hero__backdrop { position: absolute; inset: 0; background-size: cover; background-position: center 20%; animation: hero-backdrop-in var(--motion-slow) ease-out both; }
+@keyframes hero-backdrop-in { from { opacity: 0; } to { opacity: 1; } }
+.home .hero .hero__shade {
+  /* Bottom fade first (on top), so the hero's lower edge is exactly the page colour everywhere. */
+  background:
+    linear-gradient(to top, var(--bg) 0%, rgba(20,20,20,.9) 10%, rgba(20,20,20,.55) 28%, transparent 55%),
+    linear-gradient(77deg, rgba(0,0,0,.75) 0%, transparent 60%);
+}
+.home .hero__content { padding-bottom: 28px; }
+.home .hero h1 { font-size: clamp(28px, 4vw, 52px); margin-bottom: 10px; }
+.home .hero__overview { -webkit-line-clamp: 2; }
+.home .hero__trailer iframe { width: max(100%, calc(var(--hero-h) * 16 / 9)); }
+.home__rows[data-pin-rows] { margin-top: 0; padding-top: 8px; padding-bottom: calc(100vh - var(--hero-h)); }
+.home__rows[data-pin-rows] .row { scroll-margin-top: calc(var(--hero-h) + var(--hero-fade) * .7); scroll-snap-align: start; }
+/* The row in focus (remote) or under the pointer gets a bigger, brighter heading. */
+.home__rows[data-pin-rows] .row__title { color: #cfcfcf; transform-origin: left bottom; transition: transform var(--motion-med) ease-out, color var(--motion-med); }
+.home__rows[data-pin-rows] .row:focus-within .row__title,
+.home__rows[data-pin-rows] .row:hover .row__title { transform: scale(1.3); color: #fff; }
+/* Mouse wheel / trackpad: rows settle under the hero one at a time. */
+html:has(.home__rows[data-pin-rows]) { scroll-snap-type: y proximity; }
+@media (prefers-reduced-motion: reduce) { .hero__backdrop { animation: none; } }
+/* Horizontal snapping honours the row's side gutter (otherwise the first card snaps to the screen edge). */
+.row__track { scroll-padding-inline: var(--gutter); }
+/* Room above the cards for the focused card's 1.08 zoom + ring: the track clips vertically too. */
+.row__track { padding-top: 24px; margin-top: -16px; }
+/* Home: the sticky hero runs edge to edge — the nav stays see-through over it (never the solid
+   scrolled bar that cut off the image's top) and the page scrollbar doesn't eat the right edge. */
+html:has(.home__rows[data-pin-rows]) { scrollbar-width: none; }
+html:has(.home__rows[data-pin-rows])::-webkit-scrollbar { display: none; }
+body:has(.home__rows[data-pin-rows]) .nav--solid { background: linear-gradient(rgba(0,0,0,.7), rgba(0,0,0,0)); }
+
+/* ---- IMDb rating badge -------------------------------------------------- */
+.imdb { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; white-space: nowrap; }
+.imdb__logo { background: #f5c518; color: #000; font-weight: 900; font-family: Impact, 'Arial Black', sans-serif; letter-spacing: -.3px;
+  border-radius: 3px; padding: 0 4px; line-height: 1.35; }
+.imdb--tmdb .imdb__logo { background: #01b4e4; color: #fff; font-family: inherit; font-weight: 800; }
+.imdb__votes, .imdb__max { color: var(--muted); font-weight: 500; }
+.imdb--small { font-size: 11px; }
+.imdb--small .imdb__logo { font-size: 10px; }
+.imdb--large { font-size: 16px; }
+.imdb--large .imdb__logo { font-size: 15px; padding: 1px 6px; }
+.card__imdb { position: absolute; left: 6px; bottom: 16px; z-index: 1; padding: 3px 6px; border-radius: 4px; background: rgba(0,0,0,.78); }
+.card:hover .card__imdb, .card:focus-visible .card__imdb { opacity: 0; }
+.card__facts { display: inline-flex; align-items: center; gap: 8px; }

@@ -11,6 +11,6 @@ export default defineConfig({
   server: {
     port: 5173,
     fs: { allow: ['..'] },
-    proxy: { '/api': 'http://127.0.0.1:8080', '/stream': 'http://127.0.0.1:8080' },
+    proxy: { '/api': 'http://127.0.0.1:8080', '/stream': 'http://127.0.0.1:8080', '/embed': 'http://127.0.0.1:8080' },
   },
 })

@@ -1,5 +1,5 @@
 import { it, expect, describe } from 'vitest'
-import { dirForEvent } from '../../web/src/nav/useSpatialNav.ts'
+import { dirForEvent, navigableFor, scrollOptionsFor, scrollPlan } from '../../web/src/nav/useSpatialNav.ts'
 
 // useSpatialNav itself is a DOM-heavy hook (document.querySelectorAll, getBoundingClientRect,
 // getComputedStyle, scrollIntoView, document.activeElement) and this project has no jsdom/DOM
@@ -42,3 +42,36 @@ describe('dirForEvent', () => {
     expect(dirForEvent({ key: 'ArrowRight', defaultPrevented: false, targetIsRange: false })).toBe('right')
   })
 })
+
+describe('scrollOptionsFor', () => {
+  it('scrolls smoothly; moving between rows keeps the focused row centred', () => {
+    expect(scrollOptionsFor('down', false)).toEqual({ behavior: 'smooth', block: 'center', inline: 'nearest' })
+    expect(scrollOptionsFor('up', false)).toEqual({ behavior: 'smooth', block: 'center', inline: 'nearest' })
+    expect(scrollOptionsFor('right', false)).toEqual({ behavior: 'smooth', block: 'nearest', inline: 'nearest' })
+  })
+  it('jumps instead when reduced motion is requested', () => {
+    expect(scrollOptionsFor('down', true).behavior).toBe('auto')
+  })
+})
+
+describe('scrollPlan', () => {
+  it('home rows pinned under the hero: moving up/down brings the whole row to just below it', () => {
+    expect(scrollPlan('down', true, false)).toEqual({ target: 'row', options: { behavior: 'smooth', block: 'start' } })
+    expect(scrollPlan('up', true, true)).toEqual({ target: 'row', options: { behavior: 'auto', block: 'start' } })
+  })
+  it('sideways within a pinned row, and anywhere else, scrolls the element itself', () => {
+    expect(scrollPlan('right', true, false)).toEqual({ target: 'self', options: scrollOptionsFor('right', false) })
+    expect(scrollPlan('down', false, false)).toEqual({ target: 'self', options: scrollOptionsFor('down', false) })
+  })
+})
+
+describe('navigableFor', () => {
+  const el = (skipDown: boolean) => ({ hasAttribute: (n: string) => skipDown && n === 'data-nav-skip-down' })
+  it('row "See all" titles are skipped moving down (straight to the cards), reachable moving up', () => {
+    expect(navigableFor(el(true), 'down')).toBe(false)
+    expect(navigableFor(el(true), 'up')).toBe(true)
+    expect(navigableFor(el(true), 'left')).toBe(true)
+    expect(navigableFor(el(false), 'down')).toBe(true)
+  })
+})
+

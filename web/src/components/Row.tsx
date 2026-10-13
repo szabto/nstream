@@ -42,7 +42,7 @@ export function Row({
   return (
     <section className="row">
       <h2 className="row__title">
-        {row.seeAll ? <Link to={row.seeAll} className="row__link">{row.title}<span className="row__more">See all ›</span></Link> : row.title}
+        {row.seeAll ? <Link to={row.seeAll} className="row__link" data-nav-skip-down>{row.title}<span className="row__more">See all ›</span></Link> : row.title}
       </h2>
       <div className="row__wrap">
         <button className="row__arrow row__arrow--left" onClick={() => scroll(-1)} aria-label="Scroll left">‹</button>

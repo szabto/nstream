@@ -14,6 +14,7 @@ import type { MoviesDeps } from './api/movies.ts'
 import { registerSessionRoutes } from './api/sessions.ts'
 import { registerTorrentRoutes } from './api/torrents.ts'
 import { registerDownloadRoutes } from './api/downloads.ts'
+import { registerEmbedRoutes } from './api/embed.ts'
 import type { DownloadsDeps } from './api/downloads.ts'
 import type { TorrentsDeps } from './api/torrents.ts'
 import { CacheFullError, NcoreAuthError, NotConfiguredError, NotFoundError, TmdbAuthError, TranscodeError, TranscodeLimitError } from './errors.ts'
@@ -41,7 +42,7 @@ export function registerStatic(app: FastifyInstance, dist: string): void {
   app.setNotFoundHandler((req, reply) => {
     const url = req.url.split('?')[0]
     const looksLikeAsset = url.startsWith('/assets/') || /\.[a-zA-Z0-9]+$/.test(url)
-    const isApp = req.method === 'GET' && !looksLikeAsset && !/^\/(api|stream|internal)\//.test(url)
+    const isApp = req.method === 'GET' && !looksLikeAsset && !/^\/(api|stream|internal|embed)\//.test(url)
     if (isApp) return reply.type('text/html').sendFile('index.html')
     return reply.code(404).send({ error: 'not_found' })
   })
@@ -158,6 +159,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   registerSessionRoutes(app, deps.playback)
   registerTorrentRoutes(app, deps.torrents)
   registerDownloadRoutes(app, deps.downloads)
+  registerEmbedRoutes(app)
   if (fs.existsSync(deps.config.webDist)) registerStatic(app, deps.config.webDist)
   return app
 }

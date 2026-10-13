@@ -1,5 +1,5 @@
 import { it, expect } from 'vitest'
-import { formatBytes, formatClock, formatRelative, formatRuntime, formatSpeed, tmdbImage } from '../../web/src/format.ts'
+import { formatVotes, formatBytes, formatClock, formatRelative, formatRuntime, formatSpeed, tmdbImage } from '../../web/src/format.ts'
 
 it('formats clock time', () => {
   expect(formatClock(0)).toBe('0:00')
@@ -31,3 +31,12 @@ it('formats a timestamp relative to now', () => {
   expect(formatRelative(now - 3 * 3600_000, now)).toBe('3h ago')
   expect(formatRelative(now - 2 * 24 * 3600_000, now)).toBe('2d ago')
 })
+
+it('formats IMDb vote counts compactly and in full', () => {
+  expect(formatVotes(2134567)).toBe('2.1M')
+  expect(formatVotes(512341)).toBe('512K')
+  expect(formatVotes(15400)).toBe('15K')
+  expect(formatVotes(980)).toBe('980')
+  expect(formatVotes(512341, 'full')).toBe('512,341')
+})
+

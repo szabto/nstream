@@ -27,6 +27,7 @@ export interface MoviePage {
   progress: Progress | null
   availability: Availability | null
   download: DownloadBadge | null
+  imdb: { rating: number; votes: number } | null
 }
 
 export class ApiError extends Error {
@@ -67,6 +68,7 @@ export const api = {
   home: (offset = 0) => request<HomePage>('GET', `/api/browse/home?offset=${offset}`),
   grid: (kind: string, id: string, page: number) => request<GridPage>('GET', `/api/browse/grid/${encodeURIComponent(kind)}/${encodeURIComponent(id)}?page=${page}`),
   genres: () => request<GenreTile[]>('GET', '/api/browse/genres'),
+  trailer: (id: number) => request<{ key: string | null }>('GET', `/api/browse/trailer/${id}`),
   search: (q: string) => request<{ results: CardMovie[]; recent: string[] }>('GET', `/api/search?q=${encodeURIComponent(q)}`),
   recordSearch: (q: string) => request<{ ok: true }>('POST', '/api/search/history', { q }),
   movie: (id: number) => request<MoviePage>('GET', `/api/movies/${id}`),

@@ -13,7 +13,7 @@ const m = (id: number, backdrop: string | null = '/b.jpg'): MovieSummary => ({
   id, title: `M${id}`, originalTitle: `M${id}`, year: 2020, overview: '', posterPath: '/p.jpg', backdropPath: backdrop, rating: 7, genreIds: [],
 })
 
-function setup(failAll = false, opts: { homePageSize?: number } = {}) {
+function setup(failAll = false, opts: { homePageSize?: number; imdb?: { forTmdb: (ids: number[]) => Map<number, { imdbId: string; rating: number; votes: number }> } } = {}) {
   const db = openDb(':memory:')
   const progress = new ProgressStore(db)
   const history = new SearchHistory(db)
@@ -27,7 +27,7 @@ function setup(failAll = false, opts: { homePageSize?: number } = {}) {
     genres: vi.fn(async () => { if (failAll) throw new NotConfiguredError(); return [{ id: 28, name: 'Akció' }, { id: 99, name: 'Dokumentum' }] }),
     collection: vi.fn(async (id: string) => { if (failAll) throw new NotConfiguredError(); return [m(id === 'gems' ? 300 : 301)] }),
     search: vi.fn(async () => [m(7)]),
-    details: vi.fn(async (id: number) => ({ ...m(id), imdbId: null, runtime: 100, genres: [], cast: [], trailerKey: null })),
+    details: vi.fn(async (id: number) => ({ ...m(id), imdbId: null, runtime: 100, genres: [], cast: [], trailerKey: null as string | null })),
   }
   const app = Fastify()
   app.setErrorHandler((err, _req, reply) => reply.code(err instanceof NotConfiguredError ? 409 : (err as Error).name === 'NotFoundError' ? 404 : 500).send({ error: (err as unknown as Error).name }))
@@ -130,6 +130,25 @@ describe('browse API', () => {
     const { app } = setup()
     const body = (await app.inject('/api/browse/genres')).json()
     expect(body).toEqual([{ id: 28, name: 'Akció', backdropPath: '/b.jpg' }, { id: 99, name: 'Dokumentum', backdropPath: '/b.jpg' }])
+  })
+
+  it('trailer: the movie\'s YouTube key, null when it has none or TMDB fails', async () => {
+    const { app, tmdb } = setup()
+    tmdb.details.mockResolvedValueOnce({ ...m(5), imdbId: null, runtime: 100, genres: [], cast: [], trailerKey: 'dQw4w9WgXcQ' })
+    expect((await app.inject('/api/browse/trailer/5')).json()).toEqual({ key: 'dQw4w9WgXcQ' })
+    expect((await app.inject('/api/browse/trailer/6')).json()).toEqual({ key: null })
+    tmdb.details.mockRejectedValueOnce(new Error('down'))
+    expect((await app.inject('/api/browse/trailer/7')).json()).toEqual({ key: null })
+  })
+
+  it('cards carry the IMDb score when one is known', async () => {
+    const imdb = { forTmdb: vi.fn((ids: number[]) => new Map(ids.filter((id) => id === 7).map((id) => [id, { imdbId: 'tt7', rating: 8.1, votes: 512341 }]))) }
+    const { app } = setup(false, { imdb })
+    const results = (await app.inject('/api/search?q=x')).json().results
+    expect(results[0].imdb).toEqual({ rating: 8.1, votes: 512341 })
+    const grid = (await app.inject('/api/browse/grid/genre/28')).json()
+    expect(grid.items[0].imdb).toBeNull()
+    expect(imdb.forTmdb).toHaveBeenCalled()
   })
 })
 
