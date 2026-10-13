@@ -59,6 +59,14 @@ function caretBlocksNav(el: HTMLElement, dir: Dir): boolean {
 }
 
 /**
+ * How a remote move scrolls the newly focused element into view: smoothly (not a jump), and when
+ * moving between rows the focused row is kept in the middle of the screen, like a TV UI does.
+ */
+export function scrollOptionsFor(dir: Dir, reduceMotion: boolean): ScrollIntoViewOptions {
+  return { behavior: reduceMotion ? 'auto' : 'smooth', block: dir === 'up' || dir === 'down' ? 'center' : 'nearest', inline: 'nearest' }
+}
+
+/**
  * Global arrow-key (remote D-pad) navigation between focusable elements. Mount once near the
  * app root. Leaves normal caret movement inside text inputs alone — it only takes over
  * left/right when the caret is already at that edge of the field — and never touches mouse
@@ -93,8 +101,9 @@ export function useSpatialNav(): void {
       const idx = pickNext(fromRect, rects, dir)
       if (idx === -1) return
       e.preventDefault()
-      items[idx].focus()
-      items[idx].scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      // focus() would jump the page to the element itself; scroll it smoothly instead.
+      items[idx].focus({ preventScroll: true })
+      items[idx].scrollIntoView(scrollOptionsFor(dir, window.matchMedia('(prefers-reduced-motion: reduce)').matches))
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)

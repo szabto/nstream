@@ -1,5 +1,5 @@
 import { it, expect, describe } from 'vitest'
-import { dirForEvent } from '../../web/src/nav/useSpatialNav.ts'
+import { dirForEvent, scrollOptionsFor } from '../../web/src/nav/useSpatialNav.ts'
 
 // useSpatialNav itself is a DOM-heavy hook (document.querySelectorAll, getBoundingClientRect,
 // getComputedStyle, scrollIntoView, document.activeElement) and this project has no jsdom/DOM
@@ -42,3 +42,15 @@ describe('dirForEvent', () => {
     expect(dirForEvent({ key: 'ArrowRight', defaultPrevented: false, targetIsRange: false })).toBe('right')
   })
 })
+
+describe('scrollOptionsFor', () => {
+  it('scrolls smoothly; moving between rows keeps the focused row centred', () => {
+    expect(scrollOptionsFor('down', false)).toEqual({ behavior: 'smooth', block: 'center', inline: 'nearest' })
+    expect(scrollOptionsFor('up', false)).toEqual({ behavior: 'smooth', block: 'center', inline: 'nearest' })
+    expect(scrollOptionsFor('right', false)).toEqual({ behavior: 'smooth', block: 'nearest', inline: 'nearest' })
+  })
+  it('jumps instead when reduced motion is requested', () => {
+    expect(scrollOptionsFor('down', true).behavior).toBe('auto')
+  })
+})
+
