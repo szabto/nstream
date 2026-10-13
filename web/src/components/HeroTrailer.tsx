@@ -14,6 +14,18 @@ const trailerKey = (id: number, kind: 'movie' | 'show') => {
   return k
 }
 
+const MODIFIERS = new Set(['Shift', 'Control', 'Alt', 'Meta'])
+
+/**
+ * Whether a key press drops the playing trailer. On the TV the YouTube iframe runs on the page's
+ * own thread: while one is loaded (even paused and hidden) every remote move stutters, so the
+ * first key removes it before the move's scroll starts — one short hitch instead of a janky row
+ * change. The next trailer starts only after the dwell again.
+ */
+export function dropsTrailer(key: string): boolean {
+  return !MODIFIERS.has(key)
+}
+
 /**
  * The home hero's background trailer (Netflix TV style): after a short dwell on a movie, its
  * YouTube trailer plays muted behind the hero text; moving on stops it. Never focusable, never
@@ -25,6 +37,7 @@ export function HeroTrailer({ movieId, kind = 'movie' }: { movieId: number; kind
   const [visible, setVisible] = useState(true)
   const [key, setKey] = useState<string | null>(null)
   const [shown, setShown] = useState(false)
+  const [kick, setKick] = useState(0)
 
   useEffect(() => {
     const el = ref.current
@@ -32,6 +45,17 @@ export function HeroTrailer({ movieId, kind = 'movie' }: { movieId: number; kind
     const io = new IntersectionObserver(([e]) => setVisible(e.isIntersecting), { threshold: 0.35 })
     io.observe(el)
     return () => io.disconnect()
+  }, [])
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!dropsTrailer(e.key)) return
+      setKey(null)
+      setShown(false)
+      setKick((n) => n + 1) // restart the dwell: a key that didn't move focus brings it back later
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
   }, [])
 
   useEffect(() => {
@@ -46,7 +70,7 @@ export function HeroTrailer({ movieId, kind = 'movie' }: { movieId: number; kind
       cancelled = true
       clearTimeout(t)
     }
-  }, [movieId, kind, visible])
+  }, [movieId, kind, visible, kick])
 
   // The embed page reports when the video really plays (src/api/embed.ts): only then fade it in.
   useEffect(() => {

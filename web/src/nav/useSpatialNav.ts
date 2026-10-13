@@ -31,15 +31,53 @@ function rectOf(el: Element): Rect {
   return { x: r.left, y: r.top, w: r.width, h: r.height }
 }
 
-function isVisible(el: HTMLElement): boolean {
-  const r = el.getBoundingClientRect()
-  if (r.width === 0 && r.height === 0) return false
-  const style = window.getComputedStyle(el)
-  return style.visibility !== 'hidden' && style.display !== 'none'
+interface Measured {
+  el: HTMLElement
+  rect: Rect
 }
 
-function focusableElements(): HTMLElement[] {
-  return Array.from(document.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(isVisible)
+/**
+ * Focusable elements under `roots`, each measured once. A zero-size box is hidden (display: none
+ * here or on an ancestor) — no getComputedStyle: measuring every focusable twice plus its computed
+ * style on each remote press cost the TV ~100 ms per move (profiled on the Samsung S90D).
+ */
+function measure(roots: ParentNode[], keep: (el: HTMLElement) => boolean = () => true): Measured[] {
+  const out: Measured[] = []
+  for (const root of roots) {
+    for (const el of root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)) {
+      if (!keep(el)) continue
+      const rect = rectOf(el)
+      if (rect.w === 0 && rect.h === 0) continue
+      out.push({ el, rect })
+    }
+  }
+  return out
+}
+
+/** The parts of a row list the hook needs (real elements in the app, stubs in tests). */
+interface ScopeEl {
+  closest(selector: string): ScopeEl | null
+  previousElementSibling: ScopeEl | null
+  nextElementSibling: ScopeEl | null
+}
+
+/**
+ * Where a move from `active` looks for its target: inside a home/grid `.row`, sideways stays in
+ * that row and up/down looks two rows each way (plus everything outside the rows — hero, nav);
+ * anywhere else (null) the whole page. Keeps a press from measuring every card on a long page.
+ */
+export function navScope<T extends ScopeEl>(active: T, dir: Dir): T[] | null {
+  const row = active.closest('.row') as T | null
+  if (!row) return null
+  if (dir === 'left' || dir === 'right') return [row]
+  const rows: T[] = [row]
+  let prev = row.previousElementSibling as T | null
+  let next = row.nextElementSibling as T | null
+  for (let i = 0; i < 2; i++) {
+    if (prev) { rows.unshift(prev); prev = prev.previousElementSibling as T | null }
+    if (next) { rows.push(next); next = next.nextElementSibling as T | null }
+  }
+  return rows
 }
 
 const TEXTUAL_TYPES = new Set(['text', 'search', 'email', 'url', 'tel', 'password', 'number', ''])
@@ -117,24 +155,32 @@ export function useSpatialNav(): void {
         return // let the caret move within the field
       }
 
-      const items = focusableElements()
-      if (items.length === 0) return
-
-      if (!active || active === document.body || !items.includes(active)) {
-        const auto = document.querySelector<HTMLElement>('[data-autofocus]') ?? items[0]
-        auto?.focus()
+      const fromRect = active && active !== document.body && active.matches(FOCUSABLE_SELECTOR) ? rectOf(active) : null
+      if (!active || !fromRect || (fromRect.w === 0 && fromRect.h === 0)) {
+        const auto = document.querySelector<HTMLElement>('[data-autofocus]') ?? measure([document])[0]?.el
+        if (!auto) return
+        auto.focus()
         e.preventDefault()
         return
       }
 
-      const fromRect = rectOf(active)
-      const candidates = items.filter((el) => el === active || navigableFor(el, dir))
-      const rects = candidates.map(rectOf)
-      const idx = pickNext(fromRect, rects, dir)
-      if (idx === -1) return
+      const pick = (found: Measured[]): HTMLElement | null => {
+        const candidates = found.filter((m) => m.el !== active && navigableFor(m.el, dir))
+        const idx = pickNext(fromRect, candidates.map((m) => m.rect), dir)
+        return idx === -1 ? null : candidates[idx].el
+      }
+      const scope = navScope(active, dir)
+      let next: HTMLElement | null = null
+      if (scope) {
+        const near = measure(scope)
+        // Up/down from a row may also leave the rows (to the hero's buttons or the nav bar).
+        if (dir === 'up' || dir === 'down') near.push(...measure([document], (el) => !el.closest('.row')))
+        next = pick(near)
+      }
+      next ??= pick(measure([document]))
+      if (!next) return
       e.preventDefault()
       // focus() would jump the page to the element itself; scroll it smoothly instead.
-      const next = candidates[idx]
       next.focus({ preventScroll: true })
       const row = next.closest('[data-pin-rows] .row')
       const plan = scrollPlan(dir, !!row, window.matchMedia('(prefers-reduced-motion: reduce)').matches)
