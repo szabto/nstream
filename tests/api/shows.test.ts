@@ -11,7 +11,7 @@ import { res as res2 } from '../helpers/series.ts'
 const show = {
   id: 1399, title: 'Trónok harca', originalTitle: 'Game of Thrones', year: 2011, overview: 'o', posterPath: null, backdropPath: '/b.jpg', rating: 8.5, genreIds: [],
   kind: 'show' as const, imdbId: 'tt0944947', genres: [], cast: [], trailerKey: null, lastYear: 2019, inProduction: false,
-  seasons: [{ number: 1, name: '1. évad', episodeCount: 10, airYear: 2011, posterPath: null }],
+  seasons: [{ number: 1, name: '1. évad', episodeCount: 3, airYear: 2011, posterPath: null }, { number: 2, name: '2. évad', episodeCount: 2, airYear: 2012, posterPath: null }],
 }
 
 function setup() {
@@ -20,6 +20,7 @@ function setup() {
     season: vi.fn(async (id: number, n: number) => {
       if (n === 9) throw new Error('TMDB request failed: HTTP 404')
       const ep = (number: number, name: string) => ({ number, name, overview: '', stillPath: null, runtime: 62, airDate: '2011-04-17', rating: 8 })
+      if (n === 2) return { showId: id, number: n, name: '2. évad', overview: '', episodes: [ep(1, 'S2E1'), ep(2, 'S2E2')] }
       return { showId: id, number: n, name: '1. évad', overview: '', episodes: [ep(1, 'Közeleg a tél'), ep(2, 'A királyi út'), ep(3, 'Havas Lord')] }
     }),
   }
@@ -35,7 +36,8 @@ function setup() {
     refreshIfStale: vi.fn(async () => {}),
     prepareSeason: vi.fn(async () => {}),
     seasonVersions: vi.fn((_id: number, n: number) => (n === 1 ? versionsS1 : new Map())),
-    versions: vi.fn((_id: number, s: number, e: number) => (s === 1 ? versionsS1.get(e) ?? [] : [])),
+    versions: vi.fn((_id: number, s: number, e: number) => (s === 1 ? versionsS1.get(e) ?? [] : s === 2 && e === 1 ? [{ release: rel('s2', 30), kind: 'season' as const, fileIndex: 0, sizeBytes: 2e9 }] : [])),
+    fileFor: vi.fn((torrentId: string, s: number, e: number) => (torrentId === 'pack' && s === 1 && e <= 2 ? e : null)),
     candidates: vi.fn(() => [{ release: rel('p', 20), kind: 'season' as const, seasons: [1] }]),
     readFiles: vi.fn(async () => true),
   }
@@ -49,7 +51,7 @@ describe('shows API', () => {
   it('show page: details + IMDb score, remembers the TV IMDb id', async () => {
     const { app, imdb } = setup()
     const body = (await app.inject('/api/shows/1399')).json()
-    expect(body.show).toMatchObject({ id: 1399, kind: 'show', seasons: [{ number: 1 }] })
+    expect(body.show).toMatchObject({ id: 1399, kind: 'show', seasons: [{ number: 1 }, { number: 2 }] })
     expect(body.imdb).toEqual({ rating: 9.2, votes: 2400000 })
     expect(imdb.remember).toHaveBeenCalledWith(1399, 'tt0944947')
   })
@@ -126,5 +128,27 @@ describe('shows API', () => {
     const res = await app.inject({ method: 'POST', url: '/api/shows/1399/episode/1/2/watched', payload: { watched: true } })
     expect(res.json()).toMatchObject({ season: 1, number: 2, watched: true })
     expect(episodes.get({ showId: 1399, season: 1, number: 2 })?.watched).toBe(true)
+  })
+  it('next: the same pack when it has the next episode', async () => {
+    const { app } = setup()
+    const body = (await app.inject('/api/shows/1399/episode/1/1/next?torrent=pack')).json()
+    expect(body.next).toEqual({ season: 1, number: 2, name: 'A királyi út', torrentId: 'pack' })
+  })
+
+  it('next: the current pack lacks the next episode — the next season\'s default version', async () => {
+    const { app, series } = setup()
+    const body = (await app.inject('/api/shows/1399/episode/1/3/next?torrent=pack')).json()
+    expect(series.prepareSeason).toHaveBeenCalledWith(1399, 2, expect.anything())
+    expect(body.next).toMatchObject({ season: 2, number: 1, torrentId: 's2' })
+  })
+
+  it('next: no seeded release has it — null', async () => {
+    const { app } = setup()
+    expect((await app.inject('/api/shows/1399/episode/1/2/next?torrent=other')).json()).toEqual({ next: null }) // S01E03 has no versions
+  })
+
+  it('next: after the show\'s last episode — null', async () => {
+    const { app } = setup()
+    expect((await app.inject('/api/shows/1399/episode/2/2/next')).json()).toEqual({ next: null })
   })
 })

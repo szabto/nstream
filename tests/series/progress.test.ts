@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { openDb } from '../../src/db/index.ts'
 import { EpisodeProgressStore } from '../../src/series/progress.ts'
 import type { EpisodeProgress } from '../../src/series/progress.ts'
-import { nextUp } from '../../src/series/nextUp.ts'
+import { nextEpisodeOf, nextUp } from '../../src/series/nextUp.ts'
 
 const key = { showId: 1399, season: 2, number: 5 }
 
@@ -68,5 +68,20 @@ describe('watched toggles', () => {
     store.save({ showId: 1, season: 1, number: 2, position: 600, duration: 3000 })
     store.setWatched({ showId: 1, season: 1, number: 5 }, true)
     expect(store.forShow(1)[0].number).toBe(5)
+  })
+})
+
+describe('nextEpisodeOf', () => {
+  const seasons = [{ number: 1, episodeCount: 3 }, { number: 2, episodeCount: 2 }, { number: 3, episodeCount: 0 }, { number: 0, episodeCount: 5 }]
+  it('the next one in the season (TMDB numbering may skip)', () => {
+    expect(nextEpisodeOf({ season: 1, number: 1 }, [1, 2, 3], seasons)).toEqual({ season: 1, number: 2 })
+    expect(nextEpisodeOf({ season: 1, number: 1 }, [1, 3], seasons)).toEqual({ season: 1, number: 3 })
+  })
+  it('after a season\'s last episode: the next regular season with episodes', () => {
+    expect(nextEpisodeOf({ season: 1, number: 3 }, [1, 2, 3], seasons)).toEqual({ season: 2, number: 1 })
+    expect(nextEpisodeOf({ season: 2, number: 2 }, [1, 2], seasons)).toBeNull() // season 3 has no episodes yet
+  })
+  it('specials do not continue into season 1', () => {
+    expect(nextEpisodeOf({ season: 0, number: 5 }, [1, 2, 3, 4, 5], seasons)).toBeNull()
   })
 })

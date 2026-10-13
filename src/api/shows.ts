@@ -4,7 +4,7 @@ import { groupByResolution } from '../ncore/ranking.ts'
 import type { RankPrefs } from '../ncore/ranking.ts'
 import type { Release, Resolution } from '../ncore/types.ts'
 import type { ReleaseKind } from '../series/episodes.ts'
-import { nextUp } from '../series/nextUp.ts'
+import { nextEpisodeOf, nextUp } from '../series/nextUp.ts'
 import type { EpisodeProgress, EpisodeProgressStore } from '../series/progress.ts'
 import type { SeriesReleaseService } from '../series/releases.ts'
 import { pickEpisodeVersion } from '../series/versions.ts'
@@ -47,11 +47,19 @@ export interface EpisodeReleasesPayload {
   episodeName: string | null
 }
 
+/** The episode after the playing one, and the release to play it from. */
+export interface NextEpisode {
+  season: number
+  number: number
+  name: string | null
+  torrentId: string
+}
+
 export interface ShowsDeps {
   tmdb: Pick<TmdbClient, 'showDetails' | 'season'>
   /** The TV-id IMDb scores (table tmdb_tv_imdb). */
   imdb?: Pick<ImdbScores, 'forImdb' | 'remember'>
-  series: Pick<SeriesReleaseService, 'refreshIfStale' | 'prepareSeason' | 'seasonVersions' | 'versions' | 'candidates' | 'readFiles'>
+  series: Pick<SeriesReleaseService, 'refreshIfStale' | 'prepareSeason' | 'seasonVersions' | 'versions' | 'candidates' | 'readFiles' | 'fileFor'>
   episodes: EpisodeProgressStore
   getPrefs: () => RankPrefs
 }
@@ -132,4 +140,27 @@ export function registerShowRoutes(app: FastifyInstance, deps: ShowsDeps): void 
     { schema: { body: { type: 'object', required: ['watched'], properties: { watched: { type: 'boolean' } } } } },
     async (req) => deps.episodes.setWatched({ showId: num(req.params.id, 'show'), season: num(req.params.s, 'season'), number: num(req.params.e, 'episode') }, req.body.watched),
   )
+
+    app.get<{ Params: { id: string; s: string; e: string }; Querystring: { torrent?: string } }>('/api/shows/:id/episode/:s/:e/next', async (req): Promise<{ next: NextEpisode | null }> => {
+      const id = num(req.params.id, 'show')
+      const s = num(req.params.s, 'season')
+      const e = num(req.params.e, 'episode')
+      const [show, season] = await Promise.all([tmdb404(deps.tmdb.showDetails(id), 'show'), tmdb404(deps.tmdb.season(id, s), 'season')])
+      const n = nextEpisodeOf({ season: s, number: e }, season.episodes.map((x) => x.number), show.seasons)
+      if (!n) return { next: null }
+      const nextSeason = n.season === s ? season : await deps.tmdb.season(id, n.season).catch(() => null)
+      const name = nextSeason?.episodes.find((x) => x.number === n.number)?.name ?? null
+      // The playing pack first: the next episode continues in the same torrent.
+      const current = req.query.torrent
+      if (current && deps.series.fileFor(current, n.season, n.number) !== null) return { next: { ...n, name, torrentId: current } }
+      try {
+        await deps.series.prepareSeason(id, n.season, deps.getPrefs())
+      } catch (err) {
+        if (err instanceof NcoreAuthError) throw err
+        req.log.warn({ err: String(err) }, 'next episode: series file lists')
+      }
+      const best = pickEpisodeVersion(deps.series.versions(id, n.season, n.number), deps.getPrefs(), lastTorrent(deps.episodes.forShow(id)))
+      return { next: best ? { ...n, name, torrentId: best.release.torrentId } : null }
+    })
+    
 }
