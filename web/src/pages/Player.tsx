@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
 import Hls from 'hls.js'
 import { ApiError, api } from '../api.ts'
@@ -16,7 +16,8 @@ import { subtitleLabel } from '../player/labels.ts'
 import { avMedia, videoMedia } from '../player/media.ts'
 import type { MediaControl } from '../player/media.ts'
 import { avAudioIndex, avTextIndex } from '../player/nativeTracks.ts'
-import { leaveSession, qualityUrl } from '../player/sessionFlow.ts'
+import { leaveSession } from '../player/sessionFlow.ts'
+import { backUrl, episodeTitle, playerTarget, watchUrl } from '../player/target.ts'
 import { StatsPanel } from '../player/StatsPanel.tsx'
 import { statsVisible } from '../player/stats.ts'
 import { CueList, SubtitleFeeder } from '../player/subtitles.ts'
@@ -72,7 +73,13 @@ const errorText = (e: unknown): string => (e instanceof Error ? e.message : Stri
 const isAborted = (e: unknown): boolean => e instanceof AvPlayError && e.aborted
 
 export function Player() {
-  const tmdbId = Number(useParams().id)
+  const routeParams = useParams()
+  // Keyed by the param values, not the params object (a new object every render).
+  const target = useMemo(() => playerTarget(routeParams), [routeParams.id, routeParams.showId, routeParams.season, routeParams.episode])
+  /** The TMDB id the session carries: the movie, or the show (TV id) of an episode. */
+  const tmdbId = target.kind === 'movie' ? target.tmdbId : target.showId
+  const epSeason = target.kind === 'episode' ? target.season : null
+  const epNumber = target.kind === 'episode' ? target.number : null
   const [params] = useSearchParams()
   const torrentParam = params.get('torrent') ?? ''
   const tParam = params.get('t')
@@ -269,7 +276,8 @@ export function Player() {
     setBufferingSince(Date.now())
     try {
       const storageMode = storageRef.current
-      const s = await api.startSession({ tmdbId, ...opts, caps: detectCaps(), forceTranscode: forcedRef.current, ...(storageMode ? { storageMode } : {}) })
+      const episode = epSeason !== null && epNumber !== null ? { episode: { season: epSeason, number: epNumber } } : {}
+      const s = await api.startSession({ tmdbId, ...episode, ...opts, caps: detectCaps(), forceTranscode: forcedRef.current, ...(storageMode ? { storageMode } : {}) })
       if (epoch !== startEpoch.current) return
       sessionRef.current = s
       setSession(s)
@@ -282,10 +290,12 @@ export function Player() {
       if (e instanceof ApiError && e.code === 'transcode_limit') setLimitHit({ opts, forced: forcedRef.current })
       setError(e instanceof ApiError ? e.message : String(e))
     }
-  }, [tmdbId])
+  }, [tmdbId, epSeason, epNumber])
 
-  // (Re)start whenever the release or explicit start time in the URL changes.
+  // (Re)start whenever the release or explicit start time in the URL changes. An episode link
+  // without a release waits: the metadata effect below replaces the URL with its default version.
   useEffect(() => {
+    if (!torrentParam) return
     report()
     forcedRef.current = false
     setForced(false)
@@ -293,13 +303,30 @@ export function Player() {
   }, [torrentParam, tParam, start, report])
 
   useEffect(() => {
-    api.movie(tmdbId).then((p) => {
-      setReleases(p.releases.groups)
-      setTitle(p.movie.title)
-      setYear(p.movie.year)
-      setAvailability(p.availability)
-    }).catch(() => {})
-  }, [tmdbId])
+    let cancelled = false
+    if (target.kind === 'movie') {
+      api.movie(target.tmdbId).then((p) => {
+        if (cancelled) return
+        setReleases(p.releases.groups)
+        setTitle(p.movie.title)
+        setYear(p.movie.year)
+        setAvailability(p.availability)
+      }).catch(() => {})
+    } else {
+      const { showId, season, number } = target
+      Promise.all([api.show(showId), api.season(showId, season), api.episodeReleases(showId, season, number)]).then(([show, s, rel]) => {
+        if (cancelled) return
+        setTitle(episodeTitle(show.show.title, season, number, s.episodes.find((e) => e.number === number)?.name ?? null))
+        setYear(null)
+        setReleases(rel.groups)
+        if (!torrentParam) {
+          if (rel.defaultTorrentId) navigate(watchUrl(target, rel.defaultTorrentId, tParam !== null ? Number(tParam) : undefined), { replace: true })
+          else setError('No seeded version of this episode on nCore right now.')
+        }
+      }).catch((e: unknown) => { if (!cancelled) setError(errorText(e)) })
+    }
+    return () => { cancelled = true }
+  }, [target, torrentParam])
 
   // Leave: save progress, stop the server session.
   useEffect(() => () => {
@@ -454,7 +481,7 @@ export function Player() {
 
   const onQuality = (torrentId: string) => {
     if (!session || torrentId === session.torrentId) return
-    navigate(qualityUrl(tmdbId, torrentId, now(), storageRef.current), { replace: true })
+    navigate(watchUrl(target, torrentId, now(), storageRef.current), { replace: true })
   }
 
   const toggleFullscreen = () => {
@@ -462,7 +489,7 @@ export function Player() {
     else void shellRef.current?.requestFullscreen()
   }
 
-  const back = () => navigate(`/movie/${tmdbId}`)
+  const back = () => navigate(backUrl(target))
 
   const focusPlayPause = () => shellRef.current?.querySelector<HTMLElement>('[data-play-pause]')?.focus()
 

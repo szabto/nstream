@@ -1,3 +1,5 @@
+import { watchUrl } from './target.ts'
+
 /**
  * Leaving the player: the final progress report must reach the server before the session is
  * ended — a DELETE that wins the race makes the report 404 (session gone) and the position is
@@ -10,7 +12,7 @@ export function leaveSession(report: () => Promise<unknown>, end: () => void): P
   )
 }
 
-/** Player URL for switching release mid-playback; keeps the chosen storage mode. */
+/** Player URL for switching release mid-playback; keeps the chosen storage mode (the movie case of `watchUrl`). */
 export function qualityUrl(tmdbId: number, torrentId: string, t: number, storage: 'full' | 'rolling' | undefined): string {
-  return `/watch/${tmdbId}?torrent=${encodeURIComponent(torrentId)}&t=${Math.floor(t)}${storage ? `&storage=${storage}` : ''}`
+  return watchUrl({ kind: 'movie', tmdbId }, torrentId, t, storage)
 }
