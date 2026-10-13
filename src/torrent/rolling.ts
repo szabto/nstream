@@ -30,6 +30,8 @@ export interface RollingOptions {
   files?: FileSpan[]
   /** Index into `files` of the default file (setWindow/openReader without a file use it). */
   defaultFile?: number
+  /** Indexes into `files` whose pieces are never evicted (external subtitles: the caller selects them). */
+  keepFiles?: number[]
   readAheadSec: number
   keepBehindSec: number
   /** Container header + trailing index pieces that are always kept. */
@@ -216,6 +218,10 @@ export class RollingController {
       if (r.cursor > r.end) continue
       const from = this.pieceOf(r.file, r.cursor)
       mark(want, from, Math.min(this.pieceOf(r.file, r.end), from + this.readerAheadPieces(r.file) - 1))
+    }
+    for (const file of this.o.keepFiles ?? []) {
+      const span = this.spans[file]
+      if (span && span.length > 0) mark(keep, ...this.pieceSpan(span))
     }
     for (let i = 0; i < n; i++) keep[i] |= want[i]
 

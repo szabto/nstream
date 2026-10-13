@@ -66,7 +66,7 @@ describe('one torrent, several files (season pack)', () => {
     await engine.close('roll')
   }, 30_000)
 
-  it('full mode: ensureFile selects just that file, the rest of the pack stays untouched', async () => {
+  it('full mode: ensureFile adds just that file; files neither opened nor ensured stay untouched', async () => {
     const e1 = 0
     const t = await engine.open(seeded.torrentFile, 'full', { mode: 'full', fileIndex: e1 })
     t.addPeer(await seederAddr())

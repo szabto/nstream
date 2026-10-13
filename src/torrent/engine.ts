@@ -271,6 +271,7 @@ export class TorrentEngine {
         fileLength: video.length,
         files: spans,
         defaultFile: videoIndex,
+        keepFiles: subs,
         readAheadSec: opts.readAheadSec ?? 60,
         keepBehindSec: opts.keepBehindSec ?? 60,
         headTailPieces: n,

@@ -271,3 +271,20 @@ describe('RollingController over several files (season packs)', () => {
     expect(f.store.held.has(49)).toBe(true) // still file 0's pinned tail
   })
 })
+
+describe('RollingController and files it never evicts (external subtitles)', () => {
+  it('keeps a subtitle file\'s verified pieces (selected by the caller) through sweeps', async () => {
+    const f = fake()
+    // Movie = pieces 0..49, movie.srt = piece 50 (the rest of the torrent is other files).
+    const files = [{ offset: 0, length: 50 * PL }, { offset: 50 * PL, length: 60 }]
+    const c = new RollingController(f.t, f.store, { fileOffset: 0, fileLength: 50 * PL, files, defaultFile: 0, keepFiles: [1], readAheadSec: 5, keepBehindSec: 3, headTailPieces: 2 })
+    f.gain(50)
+    f.gain(30) // an ordinary out-of-window video piece: still evicted
+    await tick()
+    c.setWindow(10, 50)
+    await tick()
+    expect(f.store.held.has(50)).toBe(true)
+    expect(f.store.held.has(30)).toBe(false)
+    expect(f.t.selected.has(50)).toBe(false) // kept, not fetched by the controller
+  })
+})
