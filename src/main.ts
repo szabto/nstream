@@ -54,6 +54,7 @@ const tmdb = new TmdbClient({ db, getKey: () => settings.get().tmdbKey, getLang:
 const progress = new ProgressStore(db)
 const imdbRatings = new ImdbRatings({ db })
 const imdb = new ImdbScores({ db, ratings: imdbRatings, details: (id) => tmdb.details(id) })
+const imdbTv = new ImdbScores({ db, ratings: imdbRatings, details: (id) => tmdb.showDetails(id), table: 'tmdb_tv_imdb' })
 const history = new SearchHistory(db)
 const releases = new ReleaseService(db, ncore)
 const getPrefs = () => {
@@ -82,8 +83,9 @@ const app = buildApp({
     engine.setUploadLimit(uploadLimitBytesPerSec(s))
     manager.downloads.pump() // maxActiveDownloads may have grown
   } },
-  browse: { tmdb, progress, history, db, imdb, getLang: () => settings.get().lang },
+  browse: { tmdb, progress, history, db, imdb, imdbTv, getLang: () => settings.get().lang },
   movies: { tmdb, releases, progress, db, imdb, getPrefs },
+  shows: { tmdb, imdb: imdbTv },
   playback: { manager },
   torrents: { manager, cache, getSettings: () => settings.get(), tmdb },
   downloads: { downloads: manager.downloads, tmdb },
