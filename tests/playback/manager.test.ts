@@ -368,7 +368,7 @@ describe('PlaybackManager', () => {
       await mgr.start({ tmdbId: 1, torrentId: '42' })
       await mgr.start({ tmdbId: 1, torrentId: '42', audioIndex: 0 })
       expect(readKeyframes).toHaveBeenCalledTimes(1)
-      expect(readKeyframes).toHaveBeenCalledWith(expect.objectContaining({ key: '42' }), expect.objectContaining({ container: 'matroska' }))
+      expect(readKeyframes).toHaveBeenCalledWith(expect.objectContaining({ name: 'movie.mkv' }), expect.objectContaining({ container: 'matroska' }))
     })
 
     it('forceTranscode skips the keyframe read entirely; a later normal start reads it', async () => {
@@ -417,18 +417,18 @@ describe('PlaybackManager storage modes', () => {
     const s = await mgr.start({ tmdbId: 1, torrentId: '42', startAt: 600 })
     const t = opened.get('42')!
     expect(t.mode).toBe('rolling')
-    expect(t.setWindow).toHaveBeenLastCalledWith(600, 6000, s.sessionId)
+    expect(t.setWindow).toHaveBeenLastCalledWith(600, 6000, s.sessionId, 0)
 
     mgr.reportProgress(s.sessionId, 630, 6000)
-    expect(t.setWindow).toHaveBeenLastCalledWith(630, 6000, s.sessionId)
+    expect(t.setWindow).toHaveBeenLastCalledWith(630, 6000, s.sessionId, 0)
     t.setWindow.mockClear()
 
     await mgr.segment(s.sessionId, 110) // 660 s: within read-ahead of 630 → plain buffering
     expect(t.setWindow).not.toHaveBeenCalled()
     await mgr.segment(s.sessionId, 500) // 3000 s: a seek
-    expect(t.setWindow).toHaveBeenLastCalledWith(3000, 6000, s.sessionId)
+    expect(t.setWindow).toHaveBeenLastCalledWith(3000, 6000, s.sessionId, 0)
     await mgr.segment(s.sessionId, 10) // 60 s: a seek back
-    expect(t.setWindow).toHaveBeenLastCalledWith(60, 6000, s.sessionId)
+    expect(t.setWindow).toHaveBeenLastCalledWith(60, 6000, s.sessionId, 0)
   })
 
   it('direct play: a range start maps to time by average bitrate; header/index reads are ignored', async () => {
@@ -438,13 +438,14 @@ describe('PlaybackManager storage modes', () => {
     // The fake file is 100 bytes — far smaller than the pinned head/tail — so stub a big one.
     const len = 6000 * 1_000_000
     ;(t.video as { length: number }).length = len
+    t.files[0].length = len
     t.setWindow.mockClear()
     mgr.directFile(s.sessionId, 0)
     mgr.directFile(s.sessionId, len - 1000)
     mgr.directFile(s.sessionId)
     expect(t.setWindow).not.toHaveBeenCalled()
     mgr.directFile(s.sessionId, 3000 * 1_000_000)
-    expect(t.setWindow).toHaveBeenLastCalledWith(3000, 6000, s.sessionId)
+    expect(t.setWindow).toHaveBeenLastCalledWith(3000, 6000, s.sessionId, 0)
   })
 
   it('full ("Download & seed this one"): opens on disk, keeps seeding after the session ends, never LRU-evicted', async () => {
@@ -580,7 +581,7 @@ describe('PlaybackManager storage modes', () => {
     settings.readAheadSec = 1800 // changed after open
     t.setWindow.mockClear()
     await mgr.segment(s.sessionId, 150) // 900 s: beyond the torrent's 60 s read-ahead → a seek
-    expect(t.setWindow).toHaveBeenLastCalledWith(900, 6000, s.sessionId)
+    expect(t.setWindow).toHaveBeenLastCalledWith(900, 6000, s.sessionId, 0)
   })
 
   it('removeCached() of a seeding torrent stops seeding and deletes it', async () => {
@@ -667,15 +668,15 @@ describe('PlaybackManager with several viewers (clients)', () => {
     const a = await mgr.start({ tmdbId: 1, torrentId: '42', ...A, startAt: 100 })
     const b = await mgr.start({ tmdbId: 1, torrentId: '42', ...B, startAt: 3000 })
     const t = opened.get('42')!
-    expect(t.setWindow).toHaveBeenCalledWith(100, 6000, a.sessionId)
-    expect(t.setWindow).toHaveBeenCalledWith(3000, 6000, b.sessionId)
+    expect(t.setWindow).toHaveBeenCalledWith(100, 6000, a.sessionId, 0)
+    expect(t.setWindow).toHaveBeenCalledWith(3000, 6000, b.sessionId, 0)
     mgr.reportProgress(a.sessionId, 130, 6000)
-    expect(t.setWindow).toHaveBeenLastCalledWith(130, 6000, a.sessionId)
+    expect(t.setWindow).toHaveBeenLastCalledWith(130, 6000, a.sessionId, 0)
     t.setWindow.mockClear()
     await mgr.segment(b.sessionId, 510) // 3060 s: within b's read-ahead
     expect(t.setWindow).not.toHaveBeenCalled()
     await mgr.segment(b.sessionId, 100) // 600 s: a seek for b only
-    expect(t.setWindow).toHaveBeenLastCalledWith(600, 6000, b.sessionId)
+    expect(t.setWindow).toHaveBeenLastCalledWith(600, 6000, b.sessionId, 0)
   })
 
   it('the idle sweep ends only the stale session', async () => {
