@@ -1,9 +1,14 @@
 import { useEffect, useRef } from 'react'
+import { apiUrl } from '../apiBase.ts'
 import { keyAction } from '../nav/tvKeys.ts'
 
-/** Privacy-enhanced YouTube embed; autoplays, no related videos from other channels. */
-export function trailerEmbedUrl(key: string): string {
-  return `https://www.youtube-nocookie.com/embed/${encodeURIComponent(key)}?autoplay=1&rel=0`
+/**
+ * The trailer player, via the server's /embed page (src/api/embed.ts): YouTube rejects embeds
+ * without a Referer, which is what the TV app's file:// origin sends. `preview` = muted, no
+ * controls, looping (the home page's background trailer).
+ */
+export function trailerEmbedUrl(key: string, mode: 'full' | 'preview' = 'full'): string {
+  return apiUrl(`/embed/youtube/${encodeURIComponent(key)}?mode=${mode}`)
 }
 
 interface Props {

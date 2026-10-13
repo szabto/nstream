@@ -1,4 +1,5 @@
 import { Link } from 'react-router'
+import { HeroTrailer } from './HeroTrailer.tsx'
 import type { CardMovie } from '../api.ts'
 
 /**
@@ -13,6 +14,7 @@ import type { CardMovie } from '../api.ts'
 export function Hero({ movie }: { movie: CardMovie }) {
   return (
     <section className="hero">
+      <HeroTrailer movieId={movie.id} />
       <div className="hero__shade" />
       <div className="hero__content">
         <div className="hero__text" key={movie.id}>

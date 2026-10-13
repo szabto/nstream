@@ -395,3 +395,11 @@ body.tv .stats__row { grid-template-columns: 150px 1fr; }
 .category-tile:hover img, .category-tile:focus-visible img, .category-tile:focus img { transform: scale(1.05); filter: brightness(.75); }
 .category-tile__text { position: absolute; inset: auto 0 0; padding: 14px; }
 .category-tile__text strong { font-size: 20px; }
+
+/* ---- home hero background trailer -------------------------------------- */
+.hero__trailer { position: absolute; inset: 0; overflow: hidden; pointer-events: none; opacity: 0; transition: opacity var(--motion-slow) ease-out; }
+.hero__trailer.is-on { opacity: 1; }
+/* Cover the hero box with a 16:9 player (cropping the sides or top/bottom, never letterboxing). */
+.hero__trailer iframe { position: absolute; top: 50%; left: 50%; border: 0; pointer-events: none;
+  width: max(100%, calc(min(80vh, 760px) * 16 / 9)); aspect-ratio: 16 / 9; transform: translate(-50%, -50%); }
+@media (prefers-reduced-motion: reduce) { .hero__trailer { display: none; } }

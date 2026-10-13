@@ -27,7 +27,7 @@ function setup(failAll = false, opts: { homePageSize?: number } = {}) {
     genres: vi.fn(async () => { if (failAll) throw new NotConfiguredError(); return [{ id: 28, name: 'Akció' }, { id: 99, name: 'Dokumentum' }] }),
     collection: vi.fn(async (id: string) => { if (failAll) throw new NotConfiguredError(); return [m(id === 'gems' ? 300 : 301)] }),
     search: vi.fn(async () => [m(7)]),
-    details: vi.fn(async (id: number) => ({ ...m(id), imdbId: null, runtime: 100, genres: [], cast: [], trailerKey: null })),
+    details: vi.fn(async (id: number) => ({ ...m(id), imdbId: null, runtime: 100, genres: [], cast: [], trailerKey: null as string | null })),
   }
   const app = Fastify()
   app.setErrorHandler((err, _req, reply) => reply.code(err instanceof NotConfiguredError ? 409 : (err as Error).name === 'NotFoundError' ? 404 : 500).send({ error: (err as unknown as Error).name }))
