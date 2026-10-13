@@ -10,7 +10,7 @@ import { CacheIndex } from '../../src/playback/cacheIndex.ts'
 import { DownloadStore } from '../../src/playback/downloads.ts'
 import { PlaybackManager } from '../../src/playback/manager.ts'
 import type { HlsLike } from '../../src/playback/manager.ts'
-import type { OpenOptions, OpenedTorrent } from '../../src/torrent/engine.ts'
+import type { OpenOptions, OpenedTorrent, StreamableFile } from '../../src/torrent/engine.ts'
 import type { MediaInfo } from '../../src/transcode/probe.ts'
 import type { HlsSessionOptions } from '../../src/transcode/hlsSession.ts'
 import type { Release } from '../../src/ncore/types.ts'
@@ -105,7 +105,7 @@ export function setup(over: SetupOptions = {}) {
   const errors: string[] = []
   const probe = vi.fn(async (): Promise<MediaInfo> => info)
   // Default: no keyframe index → the transcode path (what every pre-Task-21 test assumes).
-  const readKeyframes = vi.fn(async (): Promise<number[] | null> => null)
+  const readKeyframes = vi.fn(async (_file: StreamableFile, _info: MediaInfo): Promise<number[] | null> => null)
   const mgr = new PlaybackManager({
     releases: {
       downloadUrl: (id: string) => (id === 'missing' ? null : `https://ncore.pro/torrents.php?action=download&id=${id}&key=0`),

@@ -24,12 +24,27 @@ export function isBackgroundUser(user: string): boolean {
 export interface PoolEntry {
   torrentId: string
   torrent: OpenedTorrent
-  /** Probe result shared by every session of the torrent (null: not probed / failed). */
+  /** Probe + keyframe index per file index, shared by every session of that file while the torrent is open. */
+  files: Map<number, FileCache>
+}
+
+/** Probe + keyframe index of one file of an open torrent (shared by its sessions). */
+export interface FileCache {
+  /** Probe result (null: not probed / failed). */
   info: Promise<MediaInfo> | null
-  /** undefined = not read yet; null = no usable index. Cached with `info` while the torrent is open. */
+  /** undefined = not read yet; null = no usable index. */
   keyframes: number[] | null | undefined
   /** In-flight keyframe read (shared by concurrent starts). */
   keyframesRead: Promise<number[] | null | undefined> | null
+}
+
+export function fileCache(entry: PoolEntry, index: number): FileCache {
+  let c = entry.files.get(index)
+  if (!c) {
+    c = { info: null, keyframes: undefined, keyframesRead: null }
+    entry.files.set(index, c)
+  }
+  return c
 }
 
 export interface TorrentPoolDeps {
@@ -114,7 +129,7 @@ export class TorrentPool {
     const existing = this.entries.get(torrentId)
     if (existing) return existing
     const torrent = await this.openTorrent(torrentId, torrentFile, mode)
-    const entry: PoolEntry = { torrentId, torrent, info: null, keyframes: undefined, keyframesRead: null }
+    const entry: PoolEntry = { torrentId, torrent, files: new Map() }
     this.entries.set(torrentId, entry)
     this.rebalance()
     return entry

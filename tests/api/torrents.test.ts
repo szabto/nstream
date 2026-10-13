@@ -36,6 +36,7 @@ function session(overrides: Partial<ActiveSession> = {}): ActiveSession {
     clientName: 'Samsung TV',
     tmdbId: 603,
     torrentId: '42',
+    fileIndex: 0,
     mode: 'direct',
     position: 70,
     duration: 6000,

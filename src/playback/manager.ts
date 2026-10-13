@@ -1,5 +1,4 @@
 import crypto from 'node:crypto'
-import { subtitlesForFile } from './subtitleFiles.ts'
 import path from 'node:path'
 import { NotFoundError, TranscodeLimitError } from '../errors.ts'
 import type { ProgressStore } from '../library/progress.ts'
@@ -7,7 +6,7 @@ import type { ReleaseService } from '../library/releases.ts'
 import type { NcoreClient } from '../ncore/client.ts'
 import type { Lang } from '../ncore/types.ts'
 import { srtToVtt } from '../shared/vtt.ts'
-import { HEAD_TAIL_BYTES } from '../torrent/engine.ts'
+import { HEAD_TAIL_BYTES, isVideoFile } from '../torrent/engine.ts'
 import type { OpenOptions, OpenedTorrent, StorageMode, StorageStats, StreamableFile, TorrentEngine } from '../torrent/engine.ts'
 import type { WindowInfo } from '../torrent/rolling.ts'
 import { SEGMENT_SECONDS } from '../transcode/ffmpegArgs.ts'
@@ -28,11 +27,12 @@ import { KeyedQueue } from './keyedQueue.ts'
 import { DownloadQueue } from './downloads.ts'
 import type { DownloadStore } from './downloads.ts'
 import { readFileKeyframes } from './keyframes.ts'
+import { subtitlesForFile } from './subtitleFiles.ts'
 import { liveTorrentRows, seedingRows, sessionRows } from './status.ts'
 import type { ActiveSession, HlsLike, LiveSession, LiveTorrent, SeedingTorrent } from './status.ts'
 import { encodedAheadSec, mediaSummary, releaseSummary } from './summary.ts'
 import type { MediaSummary, ReleaseSummary } from './summary.ts'
-import { SEED_USER, TorrentPool, downloadUser, isBackgroundUser } from './torrentPool.ts'
+import { SEED_USER, TorrentPool, downloadUser, fileCache, isBackgroundUser } from './torrentPool.ts'
 import type { PoolEntry } from './torrentPool.ts'
 
 export type { MediaSummary, OutputSummary, ReleaseSummary } from './summary.ts'
@@ -42,6 +42,8 @@ export type { DownloadBadge, DownloadInfo, DownloadState } from './downloads.ts'
 export interface StartRequest {
   tmdbId: number
   torrentId: string
+  /** The torrent file to play (season packs); default: the torrent's video file. */
+  fileIndex?: number
   audioIndex?: number | null
   subtitleId?: string | null
   startAt?: number
@@ -63,6 +65,7 @@ export interface SessionInfo {
   sessionId: string
   tmdbId: number
   torrentId: string
+  fileIndex: number
   duration: number
   audio: AudioTrack[]
   subtitles: SubtitleTrack[]
@@ -135,7 +138,7 @@ export interface ManagerDeps {
    * Video keyframe times (raw container timestamps) from the file's index; null when the file has
    * no usable index (cached). A rejection (e.g. timeout) is transient: not cached, retried next start.
    */
-  readKeyframes?: (torrent: OpenedTorrent, info: MediaInfo) => Promise<number[] | null>
+  readKeyframes?: (file: StreamableFile, info: MediaInfo) => Promise<number[] | null>
   createSession?: (opts: HlsSessionOptions) => HlsLike
   idleMs?: number
   maxHeight?: number
@@ -184,7 +187,7 @@ const DEFAULT_CLIENT = 'default'
 export class PlaybackManager {
   private readonly deps: ManagerDeps
   private readonly probeFn: (input: string) => Promise<MediaInfo>
-  private readonly readKeyframes: (torrent: OpenedTorrent, info: MediaInfo) => Promise<number[] | null>
+  private readonly readKeyframes: (file: StreamableFile, info: MediaInfo) => Promise<number[] | null>
   private readonly createSession: (opts: HlsSessionOptions) => HlsLike
   private readonly now: () => number
   private readonly pool: TorrentPool
@@ -201,7 +204,7 @@ export class PlaybackManager {
   constructor(deps: ManagerDeps) {
     this.deps = deps
     this.probeFn = deps.probe ?? ((input) => realProbe(input))
-    this.readKeyframes = deps.readKeyframes ?? ((t, info) => readFileKeyframes(t.video, info.container))
+    this.readKeyframes = deps.readKeyframes ?? ((f, info) => readFileKeyframes(f, info.container))
     this.createSession = deps.createSession ?? ((opts) => new HlsSession(opts))
     this.now = deps.now ?? Date.now
     this.pool = new TorrentPool({
@@ -245,6 +248,7 @@ export class PlaybackManager {
     let settings: ReturnType<ManagerDeps['getSettings']>
     let wantFull: boolean
     let entry: PoolEntry
+    let fileIndex: number
     try {
       // Inside the try: a throw here must release the claim like any other failure.
       settings = this.deps.getSettings()
@@ -254,6 +258,7 @@ export class PlaybackManager {
       // Same torrent: our claim keeps it open; another one: it closes if nobody else uses it.
       if (prev) await this.endSession(prev)
       entry = await this.pool.withLock(req.torrentId, () => this.acquire(req.torrentId, id, wantFull))
+      fileIndex = this.sessionFile(entry, req.fileIndex)
     } catch (err) {
       // Never leave the claim behind: it would pin the torrent as "in use" forever.
       await this.release(req.torrentId, id)
@@ -266,6 +271,7 @@ export class PlaybackManager {
       clientName: req.clientName?.trim() || 'Unknown device',
       tmdbId: req.tmdbId,
       torrentId: req.torrentId,
+      fileIndex,
       entry,
       info: null,
       subtitles: [],
@@ -285,6 +291,16 @@ export class PlaybackManager {
       await this.endSession(session)
       throw err
     }
+  }
+
+  /** The file a start asked for (default: the torrent's video file); must be a video file of it. */
+  private sessionFile(entry: PoolEntry, requested: number | undefined): number {
+    const t = entry.torrent
+    if (requested === undefined || requested === t.videoIndex) return t.videoIndex
+    const f = t.files[requested]
+    if (!f || !isVideoFile(f.name)) throw new NotFoundError(`No video file #${requested} in this release`)
+    t.ensureFile(requested)
+    return requested
   }
 
   /** Opens the torrent for a start (or joins the open one). Runs under the torrent's lock. */
@@ -311,16 +327,16 @@ export class PlaybackManager {
 
   private async prepare(session: Session, req: StartRequest, settings: ReturnType<ManagerDeps['getSettings']>, wantFull: boolean): Promise<SessionInfo> {
     const { id, entry } = session
-    const media = await this.mediaInfo(entry, `${this.deps.internalBaseUrl}/internal/file/${id}`)
+    const media = await this.mediaInfo(entry, session.fileIndex, `${this.deps.internalBaseUrl}/internal/file/${id}`)
     session.info = media
-    session.subtitles = [...media.subtitles, ...externalSubtitleTracks(entry.torrent, entry.torrent.videoIndex)]
+    session.subtitles = [...media.subtitles, ...externalSubtitleTracks(entry.torrent, session.fileIndex)]
 
     const audioIndex = req.audioIndex !== undefined ? req.audioIndex : pickAudio(media.audio, settings.lang)
     const chosenSub = req.subtitleId ? session.subtitles.find((s) => s.id === req.subtitleId) : undefined
     const burn = chosenSub && chosenSub.kind === 'image' && !chosenSub.external ? chosenSub : null
 
     // Forced transcode never needs the index — don't spend a (possibly slow) read on it.
-    const keyframes = req.forceTranscode === true ? entry.keyframes : await this.keyframesFor(entry, media)
+    const keyframes = req.forceTranscode === true ? fileCache(entry, session.fileIndex).keyframes : await this.keyframesFor(entry, session.fileIndex, media)
     const plan = remuxPlan(keyframes, media)
     const caps = req.caps ?? BROWSER_DEFAULT_CAPS
     const modeOpts = { audioIndex, burnImageSub: burn !== null, forceTranscode: req.forceTranscode === true, hasKeyframes: plan !== null }
@@ -356,10 +372,10 @@ export class PlaybackManager {
 
     const startAt = req.startAt ?? this.resumePosition(req.tmdbId, media.duration)
     session.playhead = startAt
-    entry.torrent.setWindow(startAt, media.duration, id)
+    entry.torrent.setWindow(startAt, media.duration, id, session.fileIndex)
     if (choice.mode !== 'direct') session.hls.prewarm(session.hls.segmentAt(startAt))
     const releaseName = this.deps.releases.find(req.torrentId)?.release.name
-    this.deps.cache.touch(req.torrentId, entry.torrent.dir, 0, { name: releaseName, tmdbId: req.tmdbId, sizeBytes: entry.torrent.video.length })
+    this.deps.cache.touch(req.torrentId, entry.torrent.dir, 0, { name: releaseName, tmdbId: req.tmdbId, sizeBytes: entry.torrent.file(session.fileIndex).length })
     if (wantFull) {
       // Full: seeds from now on. Still rolling (another viewer reads the memory window): the flag
       // makes the last viewer's exit reopen it on disk to finish and seed it.
@@ -371,6 +387,7 @@ export class PlaybackManager {
       sessionId: id,
       tmdbId: req.tmdbId,
       torrentId: req.torrentId,
+      fileIndex: session.fileIndex,
       duration: media.duration,
       audio: media.audio,
       subtitles: session.subtitles,
@@ -387,7 +404,7 @@ export class PlaybackManager {
       media: mediaSummary({
         info: media,
         audioIndex,
-        videoBytes: entry.torrent.video.length,
+        videoBytes: entry.torrent.file(session.fileIndex).length,
         maxHeight: this.deps.maxHeight ?? 2160,
         encoder: (this.deps.encoder ?? (() => activeEncoder().encoder))(),
         choice,
@@ -404,40 +421,43 @@ export class PlaybackManager {
     return this.deps.ncore.downloadTorrent(url)
   }
 
-  /** The torrent's probe, shared by concurrent starts; a failure is not cached. */
-  private mediaInfo(entry: PoolEntry, input: string): Promise<MediaInfo> {
-    if (!entry.info) {
+  /** The file's probe, shared by concurrent starts; a failure is not cached. */
+  private mediaInfo(entry: PoolEntry, fileIndex: number, input: string): Promise<MediaInfo> {
+    const c = fileCache(entry, fileIndex)
+    if (!c.info) {
       const p = this.probeFn(input)
-      entry.info = p
+      c.info = p
       p.catch(() => {
-        if (entry.info === p) entry.info = null
+        if (c.info === p) c.info = null
       })
     }
-    return entry.info
+    return c.info
   }
 
   /**
-   * The keyframe index, read once per open torrent (shared by concurrent starts). A rejection
-   * (e.g. timeout) is transient: not cached, retried by the next start.
+   * The file's keyframe index, read once per open torrent (shared by concurrent starts). A
+   * rejection (e.g. timeout) is transient: not cached, retried by the next start.
    */
-  private keyframesFor(entry: PoolEntry, media: MediaInfo): Promise<number[] | null | undefined> {
-    if (entry.keyframes !== undefined) return Promise.resolve(entry.keyframes)
-    if (!entry.keyframesRead) {
-      const p = this.readKeyframes(entry.torrent, media).then(
-        (k) => (entry.keyframes = k),
+  private keyframesFor(entry: PoolEntry, fileIndex: number, media: MediaInfo): Promise<number[] | null | undefined> {
+    const c = fileCache(entry, fileIndex)
+    if (c.keyframes !== undefined) return Promise.resolve(c.keyframes)
+    if (!c.keyframesRead) {
+      const p = this.readKeyframes(entry.torrent.file(fileIndex), media).then(
+        (k) => (c.keyframes = k),
         () => undefined,
       )
-      entry.keyframesRead = p
+      c.keyframesRead = p
       void p.then(() => {
-        if (entry.keyframesRead === p) entry.keyframesRead = null
+        if (c.keyframesRead === p) c.keyframesRead = null
       })
     }
-    return entry.keyframesRead
+    return c.keyframesRead
   }
 
   file(sessionId: string): StreamableFile {
     // The internal file route is hit by ffprobe/ffmpeg, not the viewer: it must not refresh lastSeen.
-    return this.get(sessionId, false).entry.torrent.video
+    const s = this.get(sessionId, false)
+    return s.entry.torrent.file(s.fileIndex)
   }
 
   /**
@@ -446,7 +466,7 @@ export class PlaybackManager {
    */
   directFile(sessionId: string, rangeStart?: number): StreamableFile {
     const s = this.get(sessionId)
-    const video = s.entry.torrent.video
+    const video = s.entry.torrent.file(s.fileIndex)
     const len = video.length
     // Header / index reads (served by the pinned head and tail pieces) say nothing about the playhead.
     if (rangeStart !== undefined && s.info && s.info.duration > 0 && rangeStart >= HEAD_TAIL_BYTES && rangeStart < len - HEAD_TAIL_BYTES) {
@@ -499,7 +519,7 @@ export class PlaybackManager {
   reportProgress(sessionId: string, position: number, duration: number): void {
     const s = this.get(sessionId)
     s.playhead = position
-    s.entry.torrent.setWindow(position, s.info?.duration || duration, s.id)
+    s.entry.torrent.setWindow(position, s.info?.duration || duration, s.id, s.fileIndex)
     // Per movie, last writer wins (two viewers of one movie overwrite each other's position).
     this.deps.progress.save({ tmdbId: s.tmdbId, torrentId: s.torrentId, imdbId: this.deps.releases.find(s.torrentId)?.release.imdbId ?? null, position, duration })
   }
@@ -583,7 +603,7 @@ export class PlaybackManager {
     const ahead = s.entry.torrent.readAheadSec
     if (s.playhead !== null && t >= s.playhead - 1 && t <= s.playhead + ahead) return
     s.playhead = t
-    s.entry.torrent.setWindow(t, duration, s.id)
+    s.entry.torrent.setWindow(t, duration, s.id, s.fileIndex)
   }
 
   /** Opens a torrent in full mode to seed (and finish downloading) it in the background. */

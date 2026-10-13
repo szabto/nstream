@@ -29,6 +29,7 @@ const startSchema = {
     properties: {
       tmdbId: { type: 'integer' },
       torrentId: { type: 'string', minLength: 1 },
+      fileIndex: { type: 'integer', minimum: 0 },
       audioIndex: { type: ['integer', 'null'] },
       subtitleId: { type: ['string', 'null'] },
       startAt: { type: 'number', minimum: 0 },
