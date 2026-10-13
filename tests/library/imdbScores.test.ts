@@ -57,4 +57,16 @@ describe('ImdbScores', () => {
     expect(scores.forImdb('tt42')).toEqual({ imdbId: 'tt42', rating: 7.5, votes: 1000 })
     expect(scores.forImdb(null)).toBeNull()
   })
+  it('movie and TV mappings never collide (TMDB ids overlap across the two)', async () => {
+    const db = openDb(':memory:')
+    const ratings = { many: (ids: string[]) => new Map(ids.map((i) => [i, { rating: 8, votes: 10 }])) }
+    const movies = new ImdbScores({ db, ratings, details: async () => ({ imdbId: 'tt-movie' }), now: () => 1 })
+    const shows = new ImdbScores({ db, ratings, details: async () => ({ imdbId: 'tt-show' }), table: 'tmdb_tv_imdb', now: () => 1 })
+    movies.forTmdb([1399])
+    shows.forTmdb([1399])
+    await movies.idle()
+    await shows.idle()
+    expect(movies.forTmdb([1399]).get(1399)?.imdbId).toBe('tt-movie')
+    expect(shows.forTmdb([1399]).get(1399)?.imdbId).toBe('tt-show')
+  })
 })

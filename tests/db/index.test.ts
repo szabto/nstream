@@ -9,9 +9,9 @@ describe('openDb', () => {
   it('creates all tables and sets user_version', () => {
     const db = openDb(':memory:')
     const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all() as { name: string }[]).map((r) => r.name)
-    expect(tables).toEqual(['availability', 'cache_entries', 'downloads', 'imdb_meta', 'imdb_ratings', 'imdb_ratings_stage', 'ncore_session', 'progress', 'releases', 'search_history', 'settings', 'tmdb_cache', 'tmdb_imdb'])
+    expect(tables).toEqual(['availability', 'cache_entries', 'downloads', 'imdb_meta', 'imdb_ratings', 'imdb_ratings_stage', 'ncore_session', 'progress', 'releases', 'search_history', 'settings', 'tmdb_cache', 'tmdb_imdb', 'tmdb_tv_imdb'])
     const v = db.prepare('PRAGMA user_version').get() as { user_version: number }
-    expect(v.user_version).toBe(5)
+    expect(v.user_version).toBe(6)
     const cols = (db.prepare("PRAGMA table_info(cache_entries)").all() as { name: string }[]).map((c) => c.name)
     expect(cols).toEqual(expect.arrayContaining(['name', 'tmdb_id', 'size_bytes', 'downloaded_bytes', 'uploaded_bytes', 'seeding']))
   })
@@ -70,7 +70,7 @@ describe('openDb', () => {
 
     const db = openDb(file)
     const v = db.prepare('PRAGMA user_version').get() as { user_version: number }
-    expect(v.user_version).toBe(5)
+    expect(v.user_version).toBe(6)
     const row = db.prepare('SELECT * FROM cache_entries WHERE torrent_id = ?').get('42') as Record<string, unknown>
     expect(row).toMatchObject({
       torrent_id: '42',
@@ -92,13 +92,13 @@ describe('openDb', () => {
     // A v3 database as Tasks 17–24 left it: run the first three migrations only.
     const v3 = openDb(file)
     v3.exec('DROP TABLE downloads')
-    v3.exec('DROP TABLE imdb_ratings; DROP TABLE imdb_ratings_stage; DROP TABLE imdb_meta; DROP TABLE tmdb_imdb')
+    v3.exec('DROP TABLE imdb_ratings; DROP TABLE imdb_ratings_stage; DROP TABLE imdb_meta; DROP TABLE tmdb_imdb; DROP TABLE tmdb_tv_imdb')
     v3.exec('PRAGMA user_version = 3')
     v3.prepare('INSERT INTO cache_entries (torrent_id, path, bytes, last_access, seeding) VALUES (?, ?, ?, ?, 1)').run('42', '/data/torrents/42', 12345, 99)
     v3.close()
 
     const db = openDb(file)
-    expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(5)
+    expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(6)
     expect(db.prepare('SELECT torrent_id, bytes, seeding FROM cache_entries').all()).toEqual([{ torrent_id: '42', bytes: 12345, seeding: 1 }])
     const cols = (db.prepare('PRAGMA table_info(downloads)').all() as { name: string }[]).map((c) => c.name)
     expect(cols).toEqual(expect.arrayContaining(['torrent_id', 'tmdb_id', 'state', 'added_at', 'completed_at', 'error']))

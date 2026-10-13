@@ -13,6 +13,8 @@ export interface ImdbScoresOptions {
   /** TMDB lookups running at once while filling in unknown movies. */
   concurrency?: number
   now?: () => number
+  /** Which TMDB→IMDb table: movies and TV have separate id spaces. */
+  table?: 'tmdb_imdb' | 'tmdb_tv_imdb'
 }
 
 /**
@@ -21,6 +23,7 @@ export interface ImdbScoresOptions {
  */
 export class ImdbScores {
   private readonly opts: ImdbScoresOptions
+  private readonly table: string
   private readonly queue: number[] = []
   private readonly queued = new Set<number>()
   private active = 0
@@ -28,6 +31,7 @@ export class ImdbScores {
 
   constructor(opts: ImdbScoresOptions) {
     this.opts = opts
+    this.table = opts.table ?? 'tmdb_imdb'
   }
 
   /** Scores for the movies whose IMDb id is known (unknown ones are queued for lookup). */
@@ -37,7 +41,7 @@ export class ImdbScores {
     for (let i = 0; i < ids.length; i += 500) {
       const chunk = ids.slice(i, i + 500)
       const rows = this.opts.db
-        .prepare(`SELECT tmdb_id, imdb_id FROM tmdb_imdb WHERE tmdb_id IN (${chunk.map(() => '?').join(',')})`)
+        .prepare(`SELECT tmdb_id, imdb_id FROM ${this.table} WHERE tmdb_id IN (${chunk.map(() => '?').join(',')})`)
         .all(...chunk) as { tmdb_id: number; imdb_id: string | null }[]
       for (const r of rows) known.set(r.tmdb_id, r.imdb_id)
     }
@@ -60,7 +64,7 @@ export class ImdbScores {
   /** Records a mapping learned elsewhere (e.g. a movie page's details). */
   remember(tmdbId: number, imdbId: string | null): void {
     this.opts.db
-      .prepare('INSERT INTO tmdb_imdb (tmdb_id, imdb_id, fetched_at) VALUES (?, ?, ?) ON CONFLICT(tmdb_id) DO UPDATE SET imdb_id = excluded.imdb_id, fetched_at = excluded.fetched_at')
+      .prepare(`INSERT INTO ${this.table} (tmdb_id, imdb_id, fetched_at) VALUES (?, ?, ?) ON CONFLICT(tmdb_id) DO UPDATE SET imdb_id = excluded.imdb_id, fetched_at = excluded.fetched_at`)
       .run(tmdbId, imdbId, (this.opts.now ?? Date.now)())
   }
 
