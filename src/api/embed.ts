@@ -43,13 +43,8 @@ function previewPage(key: string, origin: string): string {
 <body><div id="p"></div><div id="shield"></div>
 <script>
   function tell(state) { try { parent.postMessage({ type: 'nstream-trailer', key: '${key}', state: state }, '*') } catch (e) {} }
-  var player = null
-  // The parent pauses a trailer it is about to drop (it is removed later, once the remote is idle).
-  window.addEventListener('message', function (e) {
-    if (e.source === parent && e.data && e.data.type === 'nstream-trailer-pause' && player && player.pauseVideo) player.pauseVideo()
-  })
   function onYouTubeIframeAPIReady() {
-    player = new YT.Player('p', {
+    new YT.Player('p', {
       host: 'https://www.youtube-nocookie.com',
       videoId: '${key}',
       playerVars: { autoplay: 1, mute: 1, controls: 0, rel: 0, playsinline: 1, modestbranding: 1, iv_load_policy: 3, disablekb: 1, fs: 0, origin: '${origin}' },

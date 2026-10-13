@@ -1,12 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../api.ts'
 import { trailerEmbedUrl } from './TrailerModal.tsx'
-import { createIdleRunner } from '../idle.ts'
 
 /** Focus/hover must stay on a movie this long before its trailer starts. */
 const DWELL_MS = 2000
-/** A dropped trailer is unloaded only after the remote has been idle this long (see below). */
-const UNLOAD_IDLE_MS = 1500
 const keys = new Map<string, Promise<string | null>>()
 const trailerKey = (id: number, kind: 'movie' | 'show') => {
   let k = keys.get(`${kind}-${id}`)
@@ -28,24 +25,6 @@ export function HeroTrailer({ movieId, kind = 'movie' }: { movieId: number; kind
   const [visible, setVisible] = useState(true)
   const [key, setKey] = useState<string | null>(null)
   const [shown, setShown] = useState(false)
-  // On the TV the YouTube iframe runs on the page's own thread and unloading it takes ~100 ms:
-  // moving off a card pauses and hides its trailer at once, and removes it once the remote is idle
-  // (not in the middle of the next row's scroll).
-  const unload = useRef(createIdleRunner(UNLOAD_IDLE_MS))
-  // Which movie the loaded trailer belongs to: a dropped one must not fade back in.
-  const keyFor = useRef<string | null>(null)
-  const current = `${kind}-${movieId}`
-  const currentRef = useRef(current)
-  currentRef.current = current
-  useEffect(() => {
-    const runner = unload.current
-    const onKey = () => runner.activity()
-    window.addEventListener('keydown', onKey, true)
-    return () => {
-      window.removeEventListener('keydown', onKey, true)
-      runner.cancel()
-    }
-  }, [])
 
   useEffect(() => {
     const el = ref.current
@@ -56,18 +35,12 @@ export function HeroTrailer({ movieId, kind = 'movie' }: { movieId: number; kind
   }, [])
 
   useEffect(() => {
+    setKey(null)
     setShown(false)
-    frame.current?.contentWindow?.postMessage({ type: 'nstream-trailer-pause' }, '*')
-    unload.current.schedule(() => setKey(null))
     if (!visible) return
     let cancelled = false
     const t = setTimeout(() => {
-      void trailerKey(movieId, kind).then((k) => {
-        if (cancelled) return
-        unload.current.cancel()
-        keyFor.current = `${kind}-${movieId}`
-        setKey(k)
-      })
+      void trailerKey(movieId, kind).then((k) => { if (!cancelled) setKey(k) })
     }, DWELL_MS)
     return () => {
       cancelled = true
@@ -81,7 +54,6 @@ export function HeroTrailer({ movieId, kind = 'movie' }: { movieId: number; kind
     const onMessage = (e: MessageEvent) => {
       const d = e.data as { type?: string; key?: string; state?: string } | null
       if (e.source !== frame.current?.contentWindow || d?.type !== 'nstream-trailer' || d.key !== key) return
-      if (keyFor.current !== currentRef.current) return
       setShown(d.state === 'playing')
     }
     window.addEventListener('message', onMessage)
