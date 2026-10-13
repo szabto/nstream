@@ -382,3 +382,16 @@ body.tv .stats__row { grid-template-columns: 150px 1fr; }
 .movie__download { align-self: center; }
 .movie__download-note { align-self: center; font-size: 13px; }
 .download-card .bar { height: 6px; }
+
+/* ---- more rows: "see all" links, grids, genre tiles --------------------- */
+.row__link { color: inherit; display: inline-flex; align-items: baseline; gap: 10px; }
+.row__more { font-size: 13px; font-weight: 600; color: var(--accent); opacity: 0; transform: translateX(-6px); transition: opacity var(--motion-fast), transform var(--motion-fast); }
+.row:hover .row__more, .row__link:focus-visible .row__more, .row__link:focus .row__more { opacity: 1; transform: none; }
+@media (hover: none) { .row__more { opacity: 1; transform: none; } }
+.home__more { margin: 0 var(--gutter); height: 180px; }
+.category-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; margin-top: 24px; }
+.category-tile { position: relative; aspect-ratio: 16 / 9; border-radius: var(--radius); overflow: hidden; background: var(--bg-elev); color: var(--text); }
+.category-tile img { width: 100%; height: 100%; object-fit: cover; display: block; filter: brightness(.55); transition: transform var(--motion-med) ease-out, filter var(--motion-med); }
+.category-tile:hover img, .category-tile:focus-visible img, .category-tile:focus img { transform: scale(1.05); filter: brightness(.75); }
+.category-tile__text { position: absolute; inset: auto 0 0; padding: 14px; }
+.category-tile__text strong { font-size: 20px; }

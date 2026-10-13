@@ -1,6 +1,6 @@
 import { apiUrl } from './apiBase.ts'
 import { clientIdentity } from './clientId.ts'
-import type { CardMovie, Row } from '../../src/api/browse.ts'
+import type { CardMovie, GenreTile, GridPage, HomePage, Row } from '../../src/api/browse.ts'
 import type { ReleasesPayload } from '../../src/api/movies.ts'
 import type { TorrentsPayload } from '../../src/api/torrents.ts'
 import type { DownloadRowPayload } from '../../src/api/downloads.ts'
@@ -14,7 +14,7 @@ import type { Settings } from '../../src/settings/settings.ts'
 import type { MovieDetails } from '../../src/tmdb/client.ts'
 
 export type { DownloadBadge, DownloadInfo, DownloadRowPayload, DownloadState }
-export type { CardMovie, Row, ReleasesPayload, Progress, PlaybackStatus, SessionInfo, Settings, MovieDetails, TorrentsPayload, ActiveSession, LiveTorrent, SeedingTorrent, StorageMode, StorageStats, WindowInfo, Availability }
+export type { GenreTile, GridPage, HomePage, CardMovie, Row, ReleasesPayload, Progress, PlaybackStatus, SessionInfo, Settings, MovieDetails, TorrentsPayload, ActiveSession, LiveTorrent, SeedingTorrent, StorageMode, StorageStats, WindowInfo, Availability }
 export type { Release } from '../../src/ncore/types.ts'
 export type { ReleaseGroup } from '../../src/ncore/ranking.ts'
 export type { AudioTrack, SubtitleTrack } from '../../src/transcode/probe.ts'
@@ -64,7 +64,9 @@ export const api = {
   saveSettings: (patch: Partial<Settings>) => request<Settings>('PUT', '/api/settings', patch),
   logout: () => request<{ ok: true }>('POST', '/api/logout'),
   clearCache: () => request<{ removed: string[] }>('POST', '/api/cache/clear'),
-  home: () => request<{ hero: CardMovie | null; rows: Row[] }>('GET', '/api/browse/home'),
+  home: (offset = 0) => request<HomePage>('GET', `/api/browse/home?offset=${offset}`),
+  grid: (kind: string, id: string, page: number) => request<GridPage>('GET', `/api/browse/grid/${encodeURIComponent(kind)}/${encodeURIComponent(id)}?page=${page}`),
+  genres: () => request<GenreTile[]>('GET', '/api/browse/genres'),
   search: (q: string) => request<{ results: CardMovie[]; recent: string[] }>('GET', `/api/search?q=${encodeURIComponent(q)}`),
   recordSearch: (q: string) => request<{ ok: true }>('POST', '/api/search/history', { q }),
   movie: (id: number) => request<MoviePage>('GET', `/api/movies/${id}`),
