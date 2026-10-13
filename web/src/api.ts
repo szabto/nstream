@@ -27,6 +27,7 @@ export interface MoviePage {
   progress: Progress | null
   availability: Availability | null
   download: DownloadBadge | null
+  imdb: { rating: number; votes: number } | null
 }
 
 export class ApiError extends Error {

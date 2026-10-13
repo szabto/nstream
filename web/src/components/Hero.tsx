@@ -1,6 +1,7 @@
 import { Link } from 'react-router'
 import { HeroTrailer } from './HeroTrailer.tsx'
 import { tmdbImage } from '../format.ts'
+import { ImdbBadge } from './ImdbBadge.tsx'
 import type { CardMovie } from '../api.ts'
 
 /**
@@ -24,7 +25,7 @@ export function Hero({ movie }: { movie: CardMovie }) {
           <h1>{movie.title}</h1>
           <p className="hero__facts">
             {movie.year && <span>{movie.year}</span>}
-            <span className="match">★ {movie.rating.toFixed(1)}</span>
+            <ImdbBadge imdb={movie.imdb} tmdbRating={movie.rating} size="large" />
           </p>
           <p className="hero__overview">{movie.overview}</p>
         </div>

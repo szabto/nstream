@@ -40,3 +40,11 @@ export function formatRelative(ms: number, now: number = Date.now()): string {
   const day = Math.floor(hr / 24)
   return `${day}d ago`
 }
+
+/** IMDb vote counts: compact for cards (2.1M, 512K), full on the movie page (512,341). */
+export function formatVotes(votes: number, style: 'compact' | 'full' = 'compact'): string {
+  if (style === 'full') return votes.toLocaleString('en-US')
+  if (votes >= 1_000_000) return `${(votes / 1_000_000).toFixed(1)}M`
+  if (votes >= 1_000) return `${Math.round(votes / 1_000)}K`
+  return String(votes)
+}

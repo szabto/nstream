@@ -442,3 +442,17 @@ html:has(.home__rows[data-pin-rows]) { scroll-snap-type: y proximity; }
 html:has(.home__rows[data-pin-rows]) { scrollbar-width: none; }
 html:has(.home__rows[data-pin-rows])::-webkit-scrollbar { display: none; }
 body:has(.home__rows[data-pin-rows]) .nav--solid { background: linear-gradient(rgba(0,0,0,.7), rgba(0,0,0,0)); }
+
+/* ---- IMDb rating badge -------------------------------------------------- */
+.imdb { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; white-space: nowrap; }
+.imdb__logo { background: #f5c518; color: #000; font-weight: 900; font-family: Impact, 'Arial Black', sans-serif; letter-spacing: -.3px;
+  border-radius: 3px; padding: 0 4px; line-height: 1.35; }
+.imdb--tmdb .imdb__logo { background: #01b4e4; color: #fff; font-family: inherit; font-weight: 800; }
+.imdb__votes, .imdb__max { color: var(--muted); font-weight: 500; }
+.imdb--small { font-size: 11px; }
+.imdb--small .imdb__logo { font-size: 10px; }
+.imdb--large { font-size: 16px; }
+.imdb--large .imdb__logo { font-size: 15px; padding: 1px 6px; }
+.card__imdb { position: absolute; left: 6px; bottom: 16px; z-index: 1; padding: 3px 6px; border-radius: 4px; background: rgba(0,0,0,.78); }
+.card:hover .card__imdb, .card:focus-visible .card__imdb { opacity: 0; }
+.card__facts { display: inline-flex; align-items: center; gap: 8px; }

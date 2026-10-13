@@ -6,6 +6,7 @@ import { Ambient } from '../components/Ambient.tsx'
 import { DownloadButton } from '../components/DownloadButton.tsx'
 import { ReleasePicker } from '../components/ReleasePicker.tsx'
 import { TrailerModal } from '../components/TrailerModal.tsx'
+import { ImdbBadge } from '../components/ImdbBadge.tsx'
 import { formatClock, formatRuntime } from '../format.ts'
 import { useAutoFocus } from '../nav/useAutoFocus.ts'
 
@@ -84,7 +85,7 @@ export function Movie() {
           <h1>{m.title}</h1>
           {m.originalTitle !== m.title && <p className="muted">{m.originalTitle}</p>}
           <p className="movie__facts">
-            <span className="match">★ {m.rating.toFixed(1)}</span>
+            <ImdbBadge imdb={page.imdb} tmdbRating={m.rating} size="large" />
             <span>{m.year}</span>
             <span>{formatRuntime(m.runtime)}</span>
             {!checking && <span className={available ? 'badge badge--ok' : 'badge'}>{available ? 'Available' : 'Not available'}</span>}
