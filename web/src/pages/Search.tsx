@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { cardKey } from '../media.ts'
 import { useSearchParams } from 'react-router'
 import { api } from '../api.ts'
 import type { CardMovie } from '../api.ts'
@@ -48,7 +49,7 @@ export function Search() {
       )}
       {debounced && !loading && shown.length === 0 && <p className="muted">No results for "{debounced}".</p>}
       <div className="grid">
-        {shown.map((m) => <Card key={m.id} movie={m} onOpen={() => void api.recordSearch(debounced)} />)}
+        {shown.map((m) => <Card key={cardKey(m)} movie={m} onOpen={() => void api.recordSearch(debounced)} />)}
       </div>
     </main>
   )

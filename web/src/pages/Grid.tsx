@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { cardKey } from '../media.ts'
 import { useParams } from 'react-router'
 import { api } from '../api.ts'
 import { Card } from '../components/Card.tsx'
@@ -26,7 +27,7 @@ export function Grid() {
     <main className="page">
       <h1>{title || '\u00a0'}</h1>
       {error && <p className="error">{error}</p>}
-      <div className="grid">{shown.map((m, i) => <Card key={m.id} movie={m} autoFocus={i === 0} />)}</div>
+      <div className="grid">{shown.map((m, i) => <Card key={cardKey(m)} movie={m} autoFocus={i === 0} />)}</div>
       {done && items.length === 0 && <p className="muted">Nothing here.</p>}
       {!done && <div data-sentinel ref={sentinel} className="skeleton-row" />}
     </main>

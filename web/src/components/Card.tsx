@@ -3,6 +3,7 @@ import type { CardMovie } from '../api.ts'
 import { downloadBadge } from '../downloadLabel.ts'
 import { tmdbImage } from '../format.ts'
 import { ImdbBadge } from './ImdbBadge.tsx'
+import { cardHref, isShow } from '../media.ts'
 
 export function Card({
   movie,
@@ -27,7 +28,7 @@ export function Card({
   }
   return (
     <Link
-      to={`/movie/${movie.id}`}
+      to={cardHref(movie)}
       className="card"
       onClick={onOpen}
       title={movie.title}
@@ -43,6 +44,7 @@ export function Card({
         <div className="card__fallback">{movie.title}</div>
       )}
       {p?.watched && <span className="card__watched" aria-label="Watched">✓</span>}
+      {isShow(movie) && <span className="card__kind">Series</span>}
       {a && !dl && <span className={`card__avail ${a.available ? 'is-on' : 'is-off'}`}>{a.available ? 'Available' : 'Unavailable'}</span>}
       {dl && <span className={`card__avail card__download${movie.download?.state === 'complete' ? ' is-on' : ''}`}>{dl}</span>}
       <span className="card__imdb"><ImdbBadge imdb={movie.imdb} tmdbRating={movie.rating} /></span>

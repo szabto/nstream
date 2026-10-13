@@ -1,4 +1,5 @@
 import { useRef } from 'react'
+import { cardKey } from '../media.ts'
 import { Link } from 'react-router'
 import type { CardMovie, Row as RowData } from '../api.ts'
 import { useFilter } from '../filter.tsx'
@@ -48,7 +49,7 @@ export function Row({
         <button className="row__arrow row__arrow--left" onClick={() => scroll(-1)} aria-label="Scroll left">‹</button>
         <div className="row__track" ref={ref}>
           {items.map((m, i) => (
-            <Card key={m.id} movie={m} autoFocus={autoFocusFirst && i === 0} onFocusChange={(movie) => handleFocusChange(movie, i)} />
+            <Card key={cardKey(m)} movie={m} autoFocus={autoFocusFirst && i === 0} onFocusChange={(movie) => handleFocusChange(movie, i)} />
           ))}
         </div>
         <button className="row__arrow row__arrow--right" onClick={() => scroll(1)} aria-label="Scroll right">›</button>

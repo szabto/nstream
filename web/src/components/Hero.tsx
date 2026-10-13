@@ -3,6 +3,7 @@ import { HeroTrailer } from './HeroTrailer.tsx'
 import { tmdbImage } from '../format.ts'
 import { ImdbBadge } from './ImdbBadge.tsx'
 import type { CardMovie } from '../api.ts'
+import { cardHref, isShow } from '../media.ts'
 
 /**
  * Text half of Home's hero — the backdrop image itself is drawn by the shared `<Ambient>` layer
@@ -18,7 +19,7 @@ export function Hero({ movie }: { movie: CardMovie }) {
     <section className="hero">
       {/* Its own backdrop (not just the ambient layer): the hero is sticky and rows scroll under it. */}
       <div className="hero__backdrop" key={movie.id} style={movie.backdropPath ? { backgroundImage: `url(${tmdbImage(movie.backdropPath, 'w1280')})` } : undefined} />
-      <HeroTrailer movieId={movie.id} />
+      <HeroTrailer movieId={movie.id} kind={isShow(movie) ? 'show' : 'movie'} />
       <div className="hero__shade" />
       <div className="hero__content">
         <div className="hero__text" key={movie.id}>
@@ -30,8 +31,8 @@ export function Hero({ movie }: { movie: CardMovie }) {
           <p className="hero__overview">{movie.overview}</p>
         </div>
         <div className="hero__actions">
-          <Link to={`/movie/${movie.id}?play=1`} className="btn btn--primary" data-autofocus>▶ Play</Link>
-          <Link to={`/movie/${movie.id}`} className="btn">ⓘ More info</Link>
+          <Link to={isShow(movie) ? cardHref(movie) : `/movie/${movie.id}?play=1`} className="btn btn--primary" data-autofocus>▶ Play</Link>
+          <Link to={cardHref(movie)} className="btn">ⓘ More info</Link>
         </div>
       </div>
     </section>

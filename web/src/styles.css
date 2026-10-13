@@ -456,3 +456,8 @@ body:has(.home__rows[data-pin-rows]) .nav--solid { background: linear-gradient(r
 .card__imdb { position: absolute; left: 6px; bottom: 16px; z-index: 1; padding: 3px 6px; border-radius: 4px; background: rgba(0,0,0,.78); }
 .card:hover .card__imdb, .card:focus-visible .card__imdb { opacity: 0; }
 .card__facts { display: inline-flex; align-items: center; gap: 8px; }
+
+/* ---- series --------------------------------------------------------------- */
+.card__kind { position: absolute; top: 8px; right: 8px; font-size: 10px; font-weight: 800; letter-spacing: .6px; text-transform: uppercase;
+  padding: 3px 6px; border-radius: 3px; background: var(--accent); color: #fff; }
+.genres__heading { margin: 36px 0 0; font-size: 22px; }
