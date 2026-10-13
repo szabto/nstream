@@ -1,5 +1,5 @@
 import { it, expect, describe } from 'vitest'
-import { dirForEvent, navigableFor, scrollOptionsFor, scrollPlan } from '../../web/src/nav/useSpatialNav.ts'
+import { dirForEvent, navScope, navigableFor, scrollOptionsFor, scrollPlan } from '../../web/src/nav/useSpatialNav.ts'
 
 // useSpatialNav itself is a DOM-heavy hook (document.querySelectorAll, getBoundingClientRect,
 // getComputedStyle, scrollIntoView, document.activeElement) and this project has no jsdom/DOM
@@ -75,3 +75,29 @@ describe('navigableFor', () => {
   })
 })
 
+
+describe('navScope (where a remote move looks for its next target)', () => {
+  // Minimal stand-ins for DOM elements: a `.row` section with siblings.
+  type El = { name: string; isRow: boolean; parent: El | null; previousElementSibling: El | null; nextElementSibling: El | null; closest(sel: string): El | null }
+  const el = (name: string, isRow: boolean, parent: El | null = null): El => ({
+    name, isRow, parent, previousElementSibling: null, nextElementSibling: null,
+    closest(sel: string) { let cur: El | null = this as El; while (cur) { if (sel === '.row' && cur.isRow) return cur; cur = cur.parent } return null },
+  })
+  const rows = Array.from({ length: 7 }, (_, i) => el(`row${i}`, true))
+  rows.forEach((r, i) => { r.previousElementSibling = rows[i - 1] ?? null; r.nextElementSibling = rows[i + 1] ?? null })
+  const card = el('card', false, rows[3])
+
+  it('left/right: only the focused row', () => {
+    expect(navScope(card, 'left')?.map((r) => r.name)).toEqual(['row3'])
+    expect(navScope(card, 'right')?.map((r) => r.name)).toEqual(['row3'])
+  })
+
+  it('up/down: the focused row and two rows each way', () => {
+    expect(navScope(card, 'down')?.map((r) => r.name)).toEqual(['row1', 'row2', 'row3', 'row4', 'row5'])
+    expect(navScope(el('c', false, rows[0]), 'up')?.map((r) => r.name)).toEqual(['row0', 'row1', 'row2'])
+  })
+
+  it('outside a row (nav, hero, other pages): the whole page', () => {
+    expect(navScope(el('btn', false), 'down')).toBeNull()
+  })
+})
