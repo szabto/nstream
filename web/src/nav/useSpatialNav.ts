@@ -66,6 +66,37 @@ export function scrollOptionsFor(dir: Dir, reduceMotion: boolean): ScrollIntoVie
   return { behavior: reduceMotion ? 'auto' : 'smooth', block: dir === 'up' || dir === 'down' ? 'center' : 'nearest', inline: 'nearest' }
 }
 
+/** Scrolls the horizontal row track (not the page) just enough to show `el`. */
+function revealInTrack(el: HTMLElement, behavior: ScrollBehavior): void {
+  const track = el.closest<HTMLElement>('.row__track')
+  if (!track) return
+  const t = track.getBoundingClientRect()
+  const r = el.getBoundingClientRect()
+  const pad = parseFloat(getComputedStyle(track).paddingLeft) || 0
+  if (r.left < t.left + pad) track.scrollBy({ left: r.left - t.left - pad, behavior })
+  else if (r.right > t.right - pad) track.scrollBy({ left: r.right - t.right + pad, behavior })
+}
+
+/**
+ * Whether `el` may receive focus for a move in `dir`. Row titles ("See all ›") carry
+ * `data-nav-skip-down`: moving down goes straight to the cards (and so updates the hero), moving
+ * up from the cards reaches the title.
+ */
+export function navigableFor(el: Pick<Element, 'hasAttribute'>, dir: Dir): boolean {
+  return !(dir === 'down' && el.hasAttribute('data-nav-skip-down'))
+}
+
+/**
+ * Where a remote move scrolls. On the home page the rows sit under a sticky hero (marked
+ * `data-pin-rows`): moving up/down scrolls the whole row to just below the hero — its
+ * `scroll-margin-top` is the hero height — so exactly one row is in focus with the next peeking
+ * in. Everywhere else, and sideways, the element itself is scrolled into view.
+ */
+export function scrollPlan(dir: Dir, inPinnedRow: boolean, reduceMotion: boolean): { target: 'row' | 'self'; options: ScrollIntoViewOptions } {
+  if (inPinnedRow && (dir === 'up' || dir === 'down')) return { target: 'row', options: { behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' } }
+  return { target: 'self', options: scrollOptionsFor(dir, reduceMotion) }
+}
+
 /**
  * Global arrow-key (remote D-pad) navigation between focusable elements. Mount once near the
  * app root. Leaves normal caret movement inside text inputs alone — it only takes over
@@ -97,13 +128,20 @@ export function useSpatialNav(): void {
       }
 
       const fromRect = rectOf(active)
-      const rects = items.map(rectOf)
+      const candidates = items.filter((el) => el === active || navigableFor(el, dir))
+      const rects = candidates.map(rectOf)
       const idx = pickNext(fromRect, rects, dir)
       if (idx === -1) return
       e.preventDefault()
       // focus() would jump the page to the element itself; scroll it smoothly instead.
-      items[idx].focus({ preventScroll: true })
-      items[idx].scrollIntoView(scrollOptionsFor(dir, window.matchMedia('(prefers-reduced-motion: reduce)').matches))
+      const next = candidates[idx]
+      next.focus({ preventScroll: true })
+      const row = next.closest('[data-pin-rows] .row')
+      const plan = scrollPlan(dir, !!row, window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+      ;(plan.target === 'row' && row ? row : next).scrollIntoView(plan.options)
+      // The row lands under the hero; reveal the card sideways within the row's own track only
+      // (a second scrollIntoView would also move the page and cancel the row scroll).
+      if (plan.target === 'row') revealInTrack(next, plan.options.behavior ?? 'auto')
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)

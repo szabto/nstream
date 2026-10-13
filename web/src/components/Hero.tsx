@@ -1,5 +1,6 @@
 import { Link } from 'react-router'
 import { HeroTrailer } from './HeroTrailer.tsx'
+import { tmdbImage } from '../format.ts'
 import type { CardMovie } from '../api.ts'
 
 /**
@@ -14,6 +15,8 @@ import type { CardMovie } from '../api.ts'
 export function Hero({ movie }: { movie: CardMovie }) {
   return (
     <section className="hero">
+      {/* Its own backdrop (not just the ambient layer): the hero is sticky and rows scroll under it. */}
+      <div className="hero__backdrop" key={movie.id} style={movie.backdropPath ? { backgroundImage: `url(${tmdbImage(movie.backdropPath, 'w1280')})` } : undefined} />
       <HeroTrailer movieId={movie.id} />
       <div className="hero__shade" />
       <div className="hero__content">

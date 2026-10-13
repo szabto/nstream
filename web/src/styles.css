@@ -403,3 +403,19 @@ body.tv .stats__row { grid-template-columns: 150px 1fr; }
 .hero__trailer iframe { position: absolute; top: 50%; left: 50%; border: 0; pointer-events: none;
   width: max(100%, calc(min(80vh, 760px) * 16 / 9)); aspect-ratio: 16 / 9; transform: translate(-50%, -50%); }
 @media (prefers-reduced-motion: reduce) { .hero__trailer { display: none; } }
+
+/* ---- home: sticky hero, one row in focus under it ------------------------ */
+.home { --hero-h: max(340px, 56vh); }
+.home .hero { position: sticky; top: 0; z-index: 5; height: var(--hero-h); background: var(--bg); overflow: hidden; }
+.hero__backdrop { position: absolute; inset: 0; background-size: cover; background-position: center 20%; animation: hero-backdrop-in var(--motion-slow) ease-out both; }
+@keyframes hero-backdrop-in { from { opacity: 0; } to { opacity: 1; } }
+.home .hero .hero__shade { background: linear-gradient(77deg, rgba(0,0,0,.8) 0%, transparent 65%), linear-gradient(to top, var(--bg) 0%, transparent 40%); }
+.home .hero__content { padding-bottom: 28px; }
+.home .hero h1 { font-size: clamp(28px, 4vw, 52px); margin-bottom: 10px; }
+.home .hero__overview { -webkit-line-clamp: 2; }
+.home .hero__trailer iframe { width: max(100%, calc(var(--hero-h) * 16 / 9)); }
+.home__rows[data-pin-rows] { margin-top: 0; padding-top: 8px; padding-bottom: calc(100vh - var(--hero-h)); }
+.home__rows[data-pin-rows] .row { scroll-margin-top: var(--hero-h); scroll-snap-align: start; }
+/* Mouse wheel / trackpad: rows settle under the hero one at a time. */
+html:has(.home__rows[data-pin-rows]) { scroll-snap-type: y proximity; }
+@media (prefers-reduced-motion: reduce) { .hero__backdrop { animation: none; } }

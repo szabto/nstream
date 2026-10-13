@@ -43,7 +43,7 @@ export function Home() {
     <main className="home">
       <Ambient movie={ambientMovie} />
       {hero && <Hero movie={ambientMovie ?? hero} />}
-      <div className={hero ? 'home__rows' : 'home__rows home__rows--nohero'}>
+      <div className={hero ? 'home__rows' : 'home__rows home__rows--nohero'} data-pin-rows={hero ? '' : undefined}>
         {rows.map((r, i) => (
           <Row key={r.id} row={r} autoFocusFirst={!hero && i === 0} onFocusMovie={(m) => debouncerRef.current?.set(m)} />
         ))}
