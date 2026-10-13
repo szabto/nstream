@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import Fastify from 'fastify'
 import { openDb } from '../../src/db/index.ts'
+import { EpisodeProgressStore } from '../../src/series/progress.ts'
 import { ProgressStore } from '../../src/library/progress.ts'
 import { SearchHistory } from '../../src/library/searchHistory.ts'
 import { saveAvailability } from '../../src/library/availability.ts'
@@ -15,7 +16,7 @@ const m = (id: number, backdrop: string | null = '/b.jpg'): MovieSummary => ({
 
 const s = (id: number): MovieSummary => ({ id, title: `S${id}`, originalTitle: `S${id}`, year: 2011, overview: '', posterPath: '/p.jpg', backdropPath: '/b.jpg', rating: 8, genreIds: [], kind: 'show' })
 
-function setup(failAll = false, opts: { homePageSize?: number; imdb?: { forTmdb: (ids: number[]) => Map<number, { imdbId: string; rating: number; votes: number }> }; imdbTv?: { forTmdb: (ids: number[]) => Map<number, { imdbId: string; rating: number; votes: number }> } } = {}) {
+function setup(failAll = false, opts: { homePageSize?: number; imdb?: { forTmdb: (ids: number[]) => Map<number, { imdbId: string; rating: number; votes: number }> }; imdbTv?: { forTmdb: (ids: number[]) => Map<number, { imdbId: string; rating: number; votes: number }> }; episodes?: Pick<EpisodeProgressStore, 'recentShows' | 'forShow'> } = {}) {
   const db = openDb(':memory:')
   const progress = new ProgressStore(db)
   const history = new SearchHistory(db)
@@ -33,7 +34,7 @@ function setup(failAll = false, opts: { homePageSize?: number; imdb?: { forTmdb:
     discoverTvGenre: vi.fn(async (id: number) => { if (failAll) throw new NotConfiguredError(); return [s(2000 + id)] }),
     tvGenres: vi.fn(async () => { if (failAll) throw new NotConfiguredError(); return [{ id: 80, name: 'Krimi' }, { id: 10763, name: 'News' }] }),
     searchMulti: vi.fn(async () => [m(7), s(1399)]),
-    showDetails: vi.fn(async (id: number) => ({ ...s(id), kind: 'show' as const, imdbId: 'tt0944947', genres: [], cast: [], trailerKey: 'KPLWWIOCOOQ' as string | null, lastYear: 2019, inProduction: false, seasons: [] })),
+    showDetails: vi.fn(async (id: number) => ({ ...s(id), kind: 'show' as const, imdbId: 'tt0944947', genres: [], cast: [], trailerKey: 'KPLWWIOCOOQ' as string | null, lastYear: 2019, inProduction: false, seasons: [{ number: 1, name: 'S1', episodeCount: 10, airYear: 2011, posterPath: null }] })),
     details: vi.fn(async (id: number) => ({ ...m(id), imdbId: null, runtime: 100, genres: [], cast: [], trailerKey: null as string | null })),
   }
   const app = Fastify()
@@ -43,6 +44,34 @@ function setup(failAll = false, opts: { homePageSize?: number; imdb?: { forTmdb:
 }
 
 describe('browse API', () => {
+  it('continue watching: shows (one card each, resume or next) mixed with movies by recency; finished shows leave', async () => {
+    const db0 = openDb(':memory:')
+    let t = Date.now() + 60_000
+    const episodes = new EpisodeProgressStore(db0, () => t++) // newer than the movie, strictly increasing
+    episodes.save({ showId: 1399, season: 1, number: 4, position: 3000, duration: 3000 }) // watched → next: S01E05
+    episodes.save({ showId: 1400, season: 1, number: 2, position: 720, duration: 3000 }) // resume S01E02
+    episodes.save({ showId: 1401, season: 1, number: 10, position: 3000, duration: 3000 }) // finale watched → leaves
+    const { app, progress } = setup(false, { episodes })
+    progress.save({ tmdbId: 50, position: 600, duration: 6000 })
+    const row = (await app.inject('/api/browse/home')).json().rows[0]
+    expect(row.id).toBe('continue')
+    expect(row.items.map((i: { kind?: string; id: number }) => `${i.kind ?? 'movie'}-${i.id}`)).toEqual(['show-1400', 'show-1399', 'movie-50'])
+    expect(row.items[0]).toMatchObject({ kind: 'show', episode: { season: 1, number: 2, position: 720, duration: 3000 }, progress: { position: 720, duration: 3000, watched: false }, availability: null })
+    expect(row.items[1].episode).toMatchObject({ season: 1, number: 5, position: 0 })
+    expect(row.items[2].episode).toBeNull()
+  })
+
+  it('a finished show leaves the row; movies and shows are ordered by recency', async () => {
+    const db0 = openDb(':memory:')
+    const episodes = new EpisodeProgressStore(db0, () => 1) // older than the movie (Date.now())
+    episodes.save({ showId: 1399, season: 1, number: 3, position: 100, duration: 3000 })
+    episodes.save({ showId: 1401, season: 1, number: 10, position: 3000, duration: 3000 })
+    const { app, progress } = setup(false, { episodes })
+    progress.save({ tmdbId: 50, position: 600, duration: 6000 })
+    const row = (await app.inject('/api/browse/home')).json().rows[0]
+    expect(row.items.map((i: { id: number }) => i.id)).toEqual([50, 1399])
+  })
+
   it('home: hero is first trending item with a backdrop; rows ordered; failed rows dropped', async () => {
     const { app, progress, db } = setup()
     progress.save({ tmdbId: 50, position: 600, duration: 6000 })

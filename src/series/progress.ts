@@ -83,6 +83,12 @@ export class EpisodeProgressStore {
     return new Map(rows.map((r) => [r.season, r.n]))
   }
 
+  /** Shows with recent activity, newest first (unwatch corrections, time 0, are not activity). */
+  recentShows(limit = 20): { showId: number; updatedAt: number }[] {
+    const rows = this.db.prepare('SELECT show_id, MAX(updated_at) AS at FROM episode_progress WHERE updated_at > 0 GROUP BY show_id ORDER BY at DESC LIMIT ?').all(limit) as { show_id: number; at: number }[]
+    return rows.map((r) => ({ showId: r.show_id, updatedAt: r.at }))
+  }
+
   private write(p: EpisodeProgress): void {
     this.db.prepare(
       `INSERT INTO episode_progress (show_id, season, number, torrent_id, file_index, position_s, duration_s, watched, updated_at)

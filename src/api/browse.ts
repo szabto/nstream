@@ -11,6 +11,8 @@ import type { CollectionId, ListKind, MovieSummary, TmdbClient, TvListKind } fro
 import { NotFoundError } from '../errors.ts'
 import { dailyShuffle } from '../library/dailyShuffle.ts'
 import type { ImdbScores } from '../library/imdbScores.ts'
+import { nextUp } from '../series/nextUp.ts'
+import type { EpisodeProgressStore } from '../series/progress.ts'
 
 export interface CardMovie extends MovieSummary {
   progress: { position: number; duration: number; watched: boolean } | null
@@ -19,7 +21,12 @@ export interface CardMovie extends MovieSummary {
   download: DownloadBadge | null
   /** IMDb rating + votes, once the movie's IMDb id is known (see ImdbScores). */
   imdb: { rating: number; votes: number } | null
+  /** Continue watching, shows: the episode its Play resumes / starts (position 0 = from the start). */
+  episode: { season: number; number: number; position: number; duration: number } | null
 }
+
+/** A row item before annotation; a show in Continue watching carries its episode. */
+type Item = MovieSummary & { continueEpisode?: CardMovie['episode'] }
 
 export interface Row {
   id: string
@@ -60,6 +67,8 @@ export interface BrowseDeps {
   imdb?: Pick<ImdbScores, 'forTmdb'>
   /** IMDb scores for shows (TV ids: their own table). */
   imdbTv?: Pick<ImdbScores, 'forTmdb'>
+  /** Per-episode progress: shows in Continue watching. */
+  episodes?: Pick<EpisodeProgressStore, 'recentShows' | 'forShow'>
 }
 
 const LISTS: readonly ListKind[] = ['trending', 'popular', 'top_rated', 'now_playing']
@@ -84,7 +93,7 @@ const TITLES: Record<Lang, Record<string, string>> = {
   },
 }
 
-export function annotate(db: Db, progress: ProgressStore, items: MovieSummary[], imdb?: Pick<ImdbScores, 'forTmdb'>, imdbTv?: Pick<ImdbScores, 'forTmdb'>): CardMovie[] {
+export function annotate(db: Db, progress: ProgressStore, items: Item[], imdb?: Pick<ImdbScores, 'forTmdb'>, imdbTv?: Pick<ImdbScores, 'forTmdb'>): CardMovie[] {
   // Movie ids only: TMDB TV ids overlap movie ids, and progress/availability/downloads are movie tables.
   const movieIds = items.filter((i) => i.kind !== 'show').map((i) => i.id)
   const showIds = items.filter((i) => i.kind === 'show').map((i) => i.id)
@@ -94,8 +103,11 @@ export function annotate(db: Db, progress: ProgressStore, items: MovieSummary[],
   const scores = imdb?.forTmdb(movieIds)
   const showScores = showIds.length ? imdbTv?.forTmdb(showIds) : undefined
   const score = (s: { rating: number; votes: number } | undefined) => (s ? { rating: s.rating, votes: s.votes } : null)
-  return items.map((item) => {
-    if (item.kind === 'show') return { ...item, progress: null, availability: null, download: null, imdb: score(showScores?.get(item.id)) }
+  return items.map(({ continueEpisode, ...item }) => {
+    if (item.kind === 'show') {
+      const e = continueEpisode ?? null
+      return { ...item, progress: e ? { position: e.position, duration: e.duration, watched: false } : null, availability: null, download: null, imdb: score(showScores?.get(item.id)), episode: e }
+    }
     const p = prog.get(item.id)
     const a = avail.get(item.id)
     return {
@@ -104,6 +116,7 @@ export function annotate(db: Db, progress: ProgressStore, items: MovieSummary[],
       availability: a ? { available: a.available, checkedAt: a.checkedAt } : null,
       download: downloads.get(item.id) ?? null,
       imdb: score(scores?.get(item.id)),
+      episode: null,
     }
   })
 }
@@ -122,7 +135,27 @@ export function registerBrowseRoutes(app: FastifyInstance, deps: BrowseDeps): vo
     seeAll: string | null
     /** From this server's own data (continue/watched): never a TMDB failure. */
     local?: boolean
-    load: () => Promise<MovieSummary[]>
+    load: () => Promise<Item[]>
+  }
+
+  /** One card per show: the episode Play resumes or starts; null once the last aired one is watched. */
+  const showCard = async (showId: number): Promise<Item | null> => {
+    const d = await tmdb.showDetails(showId)
+    const history = deps.episodes!.forShow(showId)
+    const up = nextUp(history, d.seasons)
+    if (!up) return null
+    const row = history.find((p) => p.season === up.season && p.number === up.number)
+    const { id, title, originalTitle, year, overview, posterPath, backdropPath, rating, genreIds } = d
+    return { id, title, originalTitle, year, overview, posterPath, backdropPath, rating, genreIds, kind: 'show', continueEpisode: { season: up.season, number: up.number, position: up.position, duration: row?.duration ?? 0 } }
+  }
+
+  /** Movies in progress and shows with recent episodes, newest first. */
+  const continueItems = async (): Promise<Item[]> => {
+    const movies = progress.continueWatching().map((p) => ({ show: false, id: p.tmdbId, at: p.updatedAt }))
+    const shows = (deps.episodes?.recentShows() ?? []).map((s) => ({ show: true, id: s.showId, at: s.updatedAt }))
+    const order = [...movies, ...shows].sort((a, b) => b.at - a.at).slice(0, 20)
+    const settled = await Promise.allSettled(order.map((o): Promise<Item | null> => (o.show ? showCard(o.id) : tmdb.details(o.id))))
+    return settled.flatMap((s) => (s.status === 'fulfilled' && s.value ? [s.value] : []))
   }
 
   app.get<{ Querystring: { offset?: string } }>('/api/browse/home', async (req): Promise<HomePage> => {
@@ -132,7 +165,7 @@ export function registerBrowseRoutes(app: FastifyInstance, deps: BrowseDeps): vo
     const genres = await tmdb.genres().catch(() => [])
     const tvGenres = watchableTvGenres(await tmdb.tvGenres().catch(() => []))
     const specs: RowSpec[] = [
-      { id: 'continue', title: t.continue, seeAll: null, local: true, load: () => summariesFor(progress.continueWatching().map((p) => p.tmdbId)) },
+      { id: 'continue', title: t.continue, seeAll: null, local: true, load: continueItems },
       ...LISTS.map((kind) => ({ id: kind, title: t[kind], seeAll: `/browse/list/${kind}`, load: () => tmdb.list(kind) })),
       ...TV_LISTS.map((kind) => ({ id: `tv-${kind}`, title: t[`tv-${kind}`], seeAll: `/browse/tvlist/${kind}`, load: () => tmdb.tvList(kind) })),
       // Every genre and the curated collections, in a different order every day.

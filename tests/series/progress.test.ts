@@ -85,3 +85,13 @@ describe('nextEpisodeOf', () => {
     expect(nextEpisodeOf({ season: 0, number: 5 }, [1, 2, 3, 4, 5], seasons)).toBeNull()
   })
 })
+
+it('recentShows: one row per show, newest activity first, corrections (time 0) ignored', () => {
+  let now = 10
+  const store = new EpisodeProgressStore(openDb(':memory:'), () => now++)
+  store.save({ showId: 1, season: 1, number: 1, position: 100, duration: 3000 })
+  store.save({ showId: 2, season: 1, number: 1, position: 100, duration: 3000 })
+  store.save({ showId: 1, season: 1, number: 2, position: 100, duration: 3000 })
+  store.setWatched({ showId: 3, season: 1, number: 1 }, false)
+  expect(store.recentShows()).toEqual([{ showId: 1, updatedAt: 12 }, { showId: 2, updatedAt: 11 }])
+})
