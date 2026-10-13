@@ -65,6 +65,13 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX downloads_tmdb ON downloads (tmdb_id);
   `,
+  // IMDb ratings (daily official dataset) and the TMDB → IMDb id map for cards. Additive.
+  `
+  CREATE TABLE imdb_ratings (tconst TEXT PRIMARY KEY, rating REAL NOT NULL, votes INTEGER NOT NULL) WITHOUT ROWID;
+  CREATE TABLE imdb_ratings_stage (tconst TEXT PRIMARY KEY, rating REAL NOT NULL, votes INTEGER NOT NULL) WITHOUT ROWID;
+  CREATE TABLE imdb_meta (id INTEGER PRIMARY KEY CHECK (id = 1), imported_at INTEGER NOT NULL);
+  CREATE TABLE tmdb_imdb (tmdb_id INTEGER PRIMARY KEY, imdb_id TEXT, fetched_at INTEGER NOT NULL);
+  `,
 ]
 
 export function openDb(file: string): Db {
