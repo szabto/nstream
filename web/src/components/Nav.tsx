@@ -16,6 +16,7 @@ export function Nav() {
       <Link to="/" className="nav__logo">nStream</Link>
       <nav className="nav__links">
         <NavLink to="/" end>Home</NavLink>
+        <NavLink to="/genres">Genres</NavLink>
         <NavLink to="/search">Search</NavLink>
         <NavLink to="/torrents">Torrents</NavLink>
       </nav>

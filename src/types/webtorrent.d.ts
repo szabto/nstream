@@ -28,6 +28,8 @@ declare module 'webtorrent' {
     uploaded: number
     /** Bytes actually received over the wire this session (unlike `downloaded`, not inflated by disk-verified pre-existing data on reopen). */
     received: number
+    /** Set once the torrent is being torn down (its tracker announce options are gone by then). */
+    destroyed: boolean
     bitfield: { get(i: number): boolean }
     /** Internal: per-piece download state; null once a piece is verified (and again non-null after _markUnverified). */
     pieces: unknown[]

@@ -177,6 +177,7 @@ export class TorrentEngine {
     this.torrents.delete(key)
     if (!o) return
     o.rolling?.destroy()
+    announceStopped(o.t)
     await new Promise<void>((resolve) => this.client.remove(o.t, { destroyStore: o.mode === 'rolling' }, () => resolve()))
   }
 
@@ -186,6 +187,7 @@ export class TorrentEngine {
   }
 
   async destroy(): Promise<void> {
+    for (const t of this.client.torrents) announceStopped(t)
     await new Promise<void>((resolve) => this.client.destroy(() => resolve()))
   }
 
@@ -195,9 +197,14 @@ export class TorrentEngine {
     let store: HybridStore | null = null
     const spill = path.join(this.spillDir, key)
     if (mode === 'rolling') fs.rmSync(spill, { recursive: true, force: true }) // stale from a crash
+    // Trackers credit a session from the announced totals: report the bytes actually received,
+    // not WebTorrent's default "verified pieces currently held" (rolling mode evicts those).
+    let added: WTTorrent | null = null
+    const getAnnounceOpts = () => (added ? { downloaded: added.received } : {})
     const addOpts =
       mode === 'rolling'
         ? {
+            getAnnounceOpts,
             path: dir,
             deselect: true,
             store: HybridStore,
@@ -209,9 +216,9 @@ export class TorrentEngine {
               onCreate: (s: HybridStore) => (store = s),
             },
           }
-        : { path: dir, deselect: true }
+        : { getAnnounceOpts, path: dir, deselect: true }
     return new Promise((resolve, reject) => {
-      const torrent = this.client.add(torrentFile, addOpts, (t) => {
+      const torrent = this.client.add(torrentFile, addOpts as Parameters<WebTorrent['add']>[1], (t) => {
         try {
           resolve(this.prepare(t, key, dir, mode, store, opts))
         } catch (err) {
@@ -220,6 +227,7 @@ export class TorrentEngine {
           this.client.remove(t, { destroyStore: mode === 'rolling' }, () => reject(err))
         }
       })
+      added = torrent
       torrent.once('error', reject)
     })
   }
@@ -364,4 +372,19 @@ function rollingStream(t: WTTorrent, video: WTTorrent['files'][number], rolling:
   const stream = Readable.from(gen(), { highWaterMark: 1 })
   stream.once('close', cleanup)
   return stream
+}
+
+/**
+ * Sends the tracker `stopped` announce while the torrent still reports its totals. WebTorrent's own
+ * one goes out after the torrent is marked destroyed, when its announce options are gone, so it
+ * says uploaded=0/downloaded=0 and the tracker credits nothing for the session. Detaching the
+ * tracker from discovery keeps that zeroed second `stopped` from following.
+ */
+export function announceStopped(t: WTTorrent): void {
+  const discovery = (t as unknown as { discovery?: { tracker?: { stop: () => void; destroy: (cb?: () => void) => void } | null } }).discovery
+  const tracker = discovery?.tracker
+  if (!discovery || !tracker || t.destroyed) return
+  tracker.stop()
+  discovery.tracker = null
+  tracker.destroy() // waits briefly for the stop request to go out
 }

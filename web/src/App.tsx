@@ -9,6 +9,8 @@ import { rememberFocus } from './nav/focusMemory.ts'
 import { keyAction } from './nav/tvKeys.ts'
 import { useSpatialNav } from './nav/useSpatialNav.ts'
 import { Home } from './pages/Home.tsx'
+import { Genres } from './pages/Genres.tsx'
+import { Grid } from './pages/Grid.tsx'
 import { Movie } from './pages/Movie.tsx'
 import { Player } from './pages/Player.tsx'
 import { Search } from './pages/Search.tsx'
@@ -16,6 +18,11 @@ import { ServerSetup } from './pages/ServerSetup.tsx'
 import { Settings } from './pages/Settings.tsx'
 import { Setup } from './pages/Setup.tsx'
 import { Torrents } from './pages/Torrents.tsx'
+
+function GridRoute() {
+  const { kind, id } = useParams()
+  return <Grid key={`${kind}/${id}`} />
+}
 
 function MovieRoute() {
   const { id } = useParams()
@@ -122,6 +129,8 @@ export function App() {
         <Route path="/torrents" element={<Torrents />} />
         <Route path="/" element={<Home />} />
         <Route path="/search" element={<Search />} />
+        <Route path="/genres" element={<Genres />} />
+        <Route path="/browse/:kind/:id" element={<GridRoute />} />
         <Route path="/movie/:id" element={<MovieRoute />} />
         <Route path="/watch/:id" element={<Player />} />
         <Route path="*" element={<Navigate to="/" replace />} />

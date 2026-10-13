@@ -1,4 +1,5 @@
 import { useRef } from 'react'
+import { Link } from 'react-router'
 import type { CardMovie, Row as RowData } from '../api.ts'
 import { useFilter } from '../filter.tsx'
 import { tmdbImage } from '../format.ts'
@@ -40,7 +41,9 @@ export function Row({
   }
   return (
     <section className="row">
-      <h2 className="row__title">{row.title}</h2>
+      <h2 className="row__title">
+        {row.seeAll ? <Link to={row.seeAll} className="row__link">{row.title}<span className="row__more">See all ›</span></Link> : row.title}
+      </h2>
       <div className="row__wrap">
         <button className="row__arrow row__arrow--left" onClick={() => scroll(-1)} aria-label="Scroll left">‹</button>
         <div className="row__track" ref={ref}>
