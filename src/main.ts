@@ -92,7 +92,7 @@ const app = buildApp({
   } },
   browse: { tmdb, progress, history, db, imdb, imdbTv, getLang: () => settings.get().lang },
   movies: { tmdb, releases, progress, db, imdb, getPrefs },
-  shows: { tmdb, imdb: imdbTv },
+  shows: { tmdb, imdb: imdbTv, series, episodes, getPrefs },
   playback: { manager },
   torrents: { manager, cache, getSettings: () => settings.get(), tmdb },
   downloads: { downloads: manager.downloads, tmdb },
