@@ -9,7 +9,7 @@ export function Genres() {
   const [genres, setGenres] = useState<GenreTile[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
-    api.genres().then(setGenres).catch((e: Error) => setError(e.message))
+    api.genres().then((g) => setGenres(g.movie)).catch((e: Error) => setError(e.message))
   }, [])
   useAutoFocus([genres])
   if (error) return <main className="page"><p className="error">{error}</p></main>

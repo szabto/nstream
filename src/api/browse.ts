@@ -7,7 +7,7 @@ import type { Lang } from '../ncore/types.ts'
 import { downloadBadges } from '../playback/downloads.ts'
 import type { DownloadBadge } from '../playback/downloads.ts'
 import { COLLECTION_IDS } from '../tmdb/client.ts'
-import type { CollectionId, ListKind, MovieSummary, TmdbClient } from '../tmdb/client.ts'
+import type { CollectionId, ListKind, MovieSummary, TmdbClient, TvListKind } from '../tmdb/client.ts'
 import { NotFoundError } from '../errors.ts'
 import { dailyShuffle } from '../library/dailyShuffle.ts'
 import type { ImdbScores } from '../library/imdbScores.ts'
@@ -50,7 +50,7 @@ export interface GenreTile {
 }
 
 export interface BrowseDeps {
-  tmdb: Pick<TmdbClient, 'list' | 'discoverGenre' | 'collection' | 'genres' | 'search' | 'details'>
+  tmdb: Pick<TmdbClient, 'list' | 'discoverGenre' | 'collection' | 'genres' | 'search' | 'details' | 'tvList' | 'discoverTvGenre' | 'tvGenres' | 'searchMulti' | 'showDetails'>
   progress: ProgressStore
   history: SearchHistory
   db: Db
@@ -58,9 +58,12 @@ export interface BrowseDeps {
   /** Rows per home page (infinite scroll). */
   homePageSize?: number
   imdb?: Pick<ImdbScores, 'forTmdb'>
+  /** IMDb scores for shows (TV ids: their own table). */
+  imdbTv?: Pick<ImdbScores, 'forTmdb'>
 }
 
 const LISTS: readonly ListKind[] = ['trending', 'popular', 'top_rated', 'now_playing']
+const TV_LISTS: readonly TvListKind[] = ['trending', 'popular', 'top_rated']
 /** TMDB pages a grid may scroll through. */
 const MAX_GRID_PAGE = 50
 
@@ -68,20 +71,27 @@ const TITLES: Record<Lang, Record<string, string>> = {
   hu: {
     continue: 'Folytatás', trending: 'Felkapott', popular: 'Népszerű', top_rated: 'Legjobbra értékelt', now_playing: 'Most a mozikban', watched: 'Megnézted',
     'decade-1980': 'A 80-as évek klasszikusai', 'decade-1990': 'A 90-es évek klasszikusai', 'decade-2000': 'A 2000-es évek klasszikusai', gems: 'Rejtett gyöngyszemek', short: 'Rövid filmek (90 perc alatt)',
+    'tv-trending': 'Felkapott sorozatok', 'tv-popular': 'Népszerű sorozatok', 'tv-top_rated': 'Legjobbra értékelt sorozatok', tvGenre: '{name} (sorozatok)',
   },
   en: {
     continue: 'Continue watching', trending: 'Trending now', popular: 'Popular', top_rated: 'Top rated', now_playing: 'In cinemas', watched: 'Watched',
     'decade-1980': 'Classics of the 80s', 'decade-1990': 'Classics of the 90s', 'decade-2000': 'Classics of the 2000s', gems: 'Hidden gems', short: 'Short films (under 90 minutes)',
+    'tv-trending': 'Trending series', 'tv-popular': 'Popular series', 'tv-top_rated': 'Top rated series', tvGenre: '{name} (series)',
   },
 }
 
-export function annotate(db: Db, progress: ProgressStore, items: MovieSummary[], imdb?: Pick<ImdbScores, 'forTmdb'>): CardMovie[] {
-  const ids = items.map((i) => i.id)
-  const scores = imdb?.forTmdb(ids)
-  const prog = progress.many(ids)
-  const avail = getAvailability(db, ids)
-  const downloads = downloadBadges(db, ids)
+export function annotate(db: Db, progress: ProgressStore, items: MovieSummary[], imdb?: Pick<ImdbScores, 'forTmdb'>, imdbTv?: Pick<ImdbScores, 'forTmdb'>): CardMovie[] {
+  // Movie ids only: TMDB TV ids overlap movie ids, and progress/availability/downloads are movie tables.
+  const movieIds = items.filter((i) => i.kind !== 'show').map((i) => i.id)
+  const showIds = items.filter((i) => i.kind === 'show').map((i) => i.id)
+  const prog = progress.many(movieIds)
+  const avail = getAvailability(db, movieIds)
+  const downloads = downloadBadges(db, movieIds)
+  const scores = imdb?.forTmdb(movieIds)
+  const showScores = showIds.length ? imdbTv?.forTmdb(showIds) : undefined
+  const score = (s: { rating: number; votes: number } | undefined) => (s ? { rating: s.rating, votes: s.votes } : null)
   return items.map((item) => {
+    if (item.kind === 'show') return { ...item, progress: null, availability: null, download: null, imdb: score(showScores?.get(item.id)) }
     const p = prog.get(item.id)
     const a = avail.get(item.id)
     return {
@@ -89,7 +99,7 @@ export function annotate(db: Db, progress: ProgressStore, items: MovieSummary[],
       progress: p ? { position: p.position, duration: p.duration, watched: p.watched } : null,
       availability: a ? { available: a.available, checkedAt: a.checkedAt } : null,
       download: downloads.get(item.id) ?? null,
-      imdb: (() => { const s = scores?.get(item.id); return s ? { rating: s.rating, votes: s.votes } : null })(),
+      imdb: score(scores?.get(item.id)),
     }
   })
 }
@@ -116,13 +126,16 @@ export function registerBrowseRoutes(app: FastifyInstance, deps: BrowseDeps): vo
     const offset = Math.max(0, Math.floor(Number(req.query.offset)) || 0)
     const pageSize = deps.homePageSize ?? 8
     const genres = await tmdb.genres().catch(() => [])
+    const tvGenres = await tmdb.tvGenres().catch(() => [])
     const specs: RowSpec[] = [
       { id: 'continue', title: t.continue, seeAll: null, local: true, load: () => summariesFor(progress.continueWatching().map((p) => p.tmdbId)) },
       ...LISTS.map((kind) => ({ id: kind, title: t[kind], seeAll: `/browse/list/${kind}`, load: () => tmdb.list(kind) })),
+      ...TV_LISTS.map((kind) => ({ id: `tv-${kind}`, title: t[`tv-${kind}`], seeAll: `/browse/tvlist/${kind}`, load: () => tmdb.tvList(kind) })),
       // Every genre and the curated collections, in a different order every day.
       ...dailyShuffle<RowSpec>(
         [
           ...genres.map((g) => ({ id: `genre-${g.id}`, title: g.name, seeAll: `/browse/genre/${g.id}`, load: () => tmdb.discoverGenre(g.id) })),
+          ...tvGenres.map((g) => ({ id: `tvgenre-${g.id}`, title: t.tvGenre.replace('{name}', g.name), seeAll: `/browse/tvgenre/${g.id}`, load: () => tmdb.discoverTvGenre(g.id) })),
           ...COLLECTION_IDS.map((c) => ({ id: `collection-${c}`, title: t[c], seeAll: `/browse/collection/${c}`, load: () => tmdb.collection(c) })),
         ],
         new Date().toISOString().slice(0, 10),
@@ -145,7 +158,7 @@ export function registerBrowseRoutes(app: FastifyInstance, deps: BrowseDeps): vo
           failed++
           firstError ??= r.reason
         } else if (r.value.length) {
-          rows.push({ id: chunk[k].id, title: chunk[k].title, seeAll: chunk[k].seeAll, items: annotate(db, progress, r.value, deps.imdb) })
+          rows.push({ id: chunk[k].id, title: chunk[k].title, seeAll: chunk[k].seeAll, items: annotate(db, progress, r.value, deps.imdb, deps.imdbTv) })
         }
       })
       i += chunk.length
@@ -177,35 +190,50 @@ export function registerBrowseRoutes(app: FastifyInstance, deps: BrowseDeps): vo
     } else if (kind === 'collection' && (COLLECTION_IDS as readonly string[]).includes(id)) {
       title = t[id]
       items = await tmdb.collection(id as CollectionId, page)
+    } else if (kind === 'tvlist' && (TV_LISTS as string[]).includes(id)) {
+      title = t[`tv-${id}`]
+      items = await tmdb.tvList(id as TvListKind, page)
+    } else if (kind === 'tvgenre' && /^\d+$/.test(id)) {
+      const genres = await tmdb.tvGenres().catch(() => [])
+      title = t.tvGenre.replace('{name}', genres.find((g) => g.id === Number(id))?.name ?? '')
+      items = await tmdb.discoverTvGenre(Number(id), page)
     } else {
       throw new NotFoundError('Unknown list')
     }
-    return { title, items: annotate(db, progress, items, deps.imdb), nextPage: items.length > 0 && page < MAX_GRID_PAGE ? page + 1 : null }
+    return { title, items: annotate(db, progress, items, deps.imdb, deps.imdbTv), nextPage: items.length > 0 && page < MAX_GRID_PAGE ? page + 1 : null }
   })
 
   /** Just the YouTube trailer key (TV/home background preview); details are cached, so this is cheap. */
-  app.get<{ Params: { id: string } }>('/api/browse/trailer/:id', async (req): Promise<{ key: string | null }> => {
-    const key = await tmdb.details(Number(req.params.id)).then((d) => d.trailerKey, () => null)
-    return { key }
+  app.get<{ Params: { id: string }; Querystring: { kind?: string } }>('/api/browse/trailer/:id', async (req): Promise<{ key: string | null }> => {
+    const id = Number(req.params.id)
+    const load = req.query.kind === 'show' ? tmdb.showDetails(id) : tmdb.details(id)
+    return { key: await load.then((d) => d.trailerKey, () => null) }
   })
 
-  app.get('/api/browse/genres', async (): Promise<GenreTile[]> => {
-    const genres = await tmdb.genres()
-    const tops = await Promise.allSettled(genres.map((g) => tmdb.discoverGenre(g.id)))
-    return genres.map((g, i) => {
-      const r = tops[i]
-      return { id: g.id, name: g.name, backdropPath: r.status === 'fulfilled' ? (r.value.find((m) => m.backdropPath)?.backdropPath ?? null) : null }
-    })
+  app.get('/api/browse/genres', async (): Promise<{ movie: GenreTile[]; tv: GenreTile[] }> => {
+    const tiles = async (list: Promise<{ id: number; name: string }[]>, top: (id: number) => Promise<MovieSummary[]>): Promise<GenreTile[]> => {
+      const genres = await list
+      const firsts = await Promise.allSettled(genres.map((g) => top(g.id)))
+      return genres.map((g, i) => {
+        const r = firsts[i]
+        return { id: g.id, name: g.name, backdropPath: r.status === 'fulfilled' ? (r.value.find((m) => m.backdropPath)?.backdropPath ?? null) : null }
+      })
+    }
+    const [movie, tv] = await Promise.all([
+      tiles(tmdb.genres(), (id) => tmdb.discoverGenre(id)),
+      tiles(tmdb.tvGenres().catch(() => []), (id) => tmdb.discoverTvGenre(id)),
+    ])
+    return { movie, tv }
   })
 
   app.get<{ Params: { id: string }; Querystring: { page?: string } }>('/api/browse/genre/:id', async (req) => {
     const items = await tmdb.discoverGenre(Number(req.params.id), Number(req.query.page ?? 1))
-    return annotate(db, progress, items, deps.imdb)
+    return annotate(db, progress, items, deps.imdb, deps.imdbTv)
   })
 
   app.get<{ Querystring: { q?: string; page?: string } }>('/api/search', async (req) => {
     const q = (req.query.q ?? '').trim()
-    const results = q ? annotate(db, progress, await tmdb.search(q, Number(req.query.page ?? 1)), deps.imdb) : []
+    const results = q ? annotate(db, progress, await tmdb.searchMulti(q, Number(req.query.page ?? 1)), deps.imdb, deps.imdbTv) : []
     return { results, recent: history.recent() }
   })
 

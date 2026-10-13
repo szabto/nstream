@@ -13,7 +13,9 @@ const m = (id: number, backdrop: string | null = '/b.jpg'): MovieSummary => ({
   id, title: `M${id}`, originalTitle: `M${id}`, year: 2020, overview: '', posterPath: '/p.jpg', backdropPath: backdrop, rating: 7, genreIds: [],
 })
 
-function setup(failAll = false, opts: { homePageSize?: number; imdb?: { forTmdb: (ids: number[]) => Map<number, { imdbId: string; rating: number; votes: number }> } } = {}) {
+const s = (id: number): MovieSummary => ({ id, title: `S${id}`, originalTitle: `S${id}`, year: 2011, overview: '', posterPath: '/p.jpg', backdropPath: '/b.jpg', rating: 8, genreIds: [], kind: 'show' })
+
+function setup(failAll = false, opts: { homePageSize?: number; imdb?: { forTmdb: (ids: number[]) => Map<number, { imdbId: string; rating: number; votes: number }> }; imdbTv?: { forTmdb: (ids: number[]) => Map<number, { imdbId: string; rating: number; votes: number }> } } = {}) {
   const db = openDb(':memory:')
   const progress = new ProgressStore(db)
   const history = new SearchHistory(db)
@@ -27,6 +29,11 @@ function setup(failAll = false, opts: { homePageSize?: number; imdb?: { forTmdb:
     genres: vi.fn(async () => { if (failAll) throw new NotConfiguredError(); return [{ id: 28, name: 'Akció' }, { id: 99, name: 'Dokumentum' }] }),
     collection: vi.fn(async (id: string) => { if (failAll) throw new NotConfiguredError(); return [m(id === 'gems' ? 300 : 301)] }),
     search: vi.fn(async () => [m(7)]),
+    tvList: vi.fn(async (kind: string) => { if (failAll) throw new NotConfiguredError(); return [s(1399), s(kind === 'popular' ? 1400 : 1401)] }),
+    discoverTvGenre: vi.fn(async (id: number) => { if (failAll) throw new NotConfiguredError(); return [s(2000 + id)] }),
+    tvGenres: vi.fn(async () => { if (failAll) throw new NotConfiguredError(); return [{ id: 80, name: 'Krimi' }] }),
+    searchMulti: vi.fn(async () => [m(7), s(1399)]),
+    showDetails: vi.fn(async (id: number) => ({ ...s(id), kind: 'show' as const, imdbId: 'tt0944947', genres: [], cast: [], trailerKey: 'KPLWWIOCOOQ' as string | null, lastYear: 2019, inProduction: false, seasons: [] })),
     details: vi.fn(async (id: number) => ({ ...m(id), imdbId: null, runtime: 100, genres: [], cast: [], trailerKey: null as string | null })),
   }
   const app = Fastify()
@@ -75,7 +82,7 @@ describe('browse API', () => {
     const { app, history } = setup()
     history.record('dune')
     const body = (await app.inject('/api/search?q=matrix')).json()
-    expect(body.results.map((r: { id: number }) => r.id)).toEqual([7])
+    expect(body.results.map((r: { id: number }) => r.id)).toEqual([7, 1399])
     expect(body.recent).toEqual(['dune'])
     expect((await app.inject('/api/search?q=%20')).json().results).toEqual([])
   })
@@ -129,7 +136,10 @@ describe('browse API', () => {
   it('genres directory: every genre with a backdrop from its top movie', async () => {
     const { app } = setup()
     const body = (await app.inject('/api/browse/genres')).json()
-    expect(body).toEqual([{ id: 28, name: 'Akció', backdropPath: '/b.jpg' }, { id: 99, name: 'Dokumentum', backdropPath: '/b.jpg' }])
+    expect(body).toEqual({
+      movie: [{ id: 28, name: 'Akció', backdropPath: '/b.jpg' }, { id: 99, name: 'Dokumentum', backdropPath: '/b.jpg' }],
+      tv: [{ id: 80, name: 'Krimi', backdropPath: '/b.jpg' }],
+    })
   })
 
   it('trailer: the movie\'s YouTube key, null when it has none or TMDB fails', async () => {
@@ -150,5 +160,40 @@ describe('browse API', () => {
     expect(grid.items[0].imdb).toBeNull()
     expect(imdb.forTmdb).toHaveBeenCalled()
   })
-})
+  it('home: series rows follow the movie lists; tv genre rows are labelled as series', async () => {
+    const { app } = setup(false, { homePageSize: 100 })
+    const rows = (await app.inject('/api/browse/home')).json().rows as { id: string; title: string; seeAll: string; items: { id: number; kind?: string }[] }[]
+    const ids = rows.map((r) => r.id)
+    // no 'continue' (nothing in progress); the fake's movie 'popular' list throws, so that row is dropped
+    expect(ids.slice(0, 6)).toEqual(['trending', 'top_rated', 'now_playing', 'tv-trending', 'tv-popular', 'tv-top_rated'])
+    const tv = rows.find((r) => r.id === 'tv-popular')!
+    expect(tv).toMatchObject({ title: 'Népszerű sorozatok', seeAll: '/browse/tvlist/popular' })
+    expect(tv.items[0].kind).toBe('show')
+    const krimi = rows.find((r) => r.id === 'tvgenre-80')!
+    expect(krimi).toMatchObject({ title: 'Krimi (sorozatok)', seeAll: '/browse/tvgenre/80' })
+  })
 
+  it('shows never pick up a movie\'s progress or availability; they get their own IMDb scores', async () => {
+    const imdbTv = { forTmdb: vi.fn((ids: number[]) => new Map(ids.map((id) => [id, { imdbId: 'tt0944947', rating: 9.2, votes: 2400000 }]))) }
+    const { app, progress, db } = setup(false, { imdbTv })
+    progress.save({ tmdbId: 1399, position: 600, duration: 6000 })
+    saveAvailability(db, 1399, 'tt1', { available: true, bestSeeders: 10 }, 1)
+    const results = (await app.inject('/api/search?q=x')).json().results as { id: number; kind?: string; progress: unknown; availability: unknown; imdb: unknown }[]
+    const show = results.find((r) => r.kind === 'show')!
+    expect(show).toMatchObject({ id: 1399, progress: null, availability: null, imdb: { rating: 9.2, votes: 2400000 } })
+    expect(imdbTv.forTmdb).toHaveBeenCalledWith([1399])
+  })
+
+  it('grid: tv lists and tv genres', async () => {
+    const { app, tmdb } = setup()
+    expect((await app.inject('/api/browse/grid/tvlist/top_rated?page=2')).json()).toMatchObject({ title: 'Legjobbra értékelt sorozatok', nextPage: 3 })
+    expect(tmdb.tvList).toHaveBeenCalledWith('top_rated', 2)
+    expect((await app.inject('/api/browse/grid/tvgenre/80')).json()).toMatchObject({ title: 'Krimi (sorozatok)' })
+    expect((await app.inject('/api/browse/grid/tvlist/now_playing')).statusCode).toBe(404)
+  })
+
+  it('trailer for a show', async () => {
+    const { app } = setup()
+    expect((await app.inject('/api/browse/trailer/1399?kind=show')).json()).toEqual({ key: 'KPLWWIOCOOQ' })
+  })
+})

@@ -421,7 +421,8 @@ Then append these tests inside the describe:
     const { app } = setup(false, { homePageSize: 100 })
     const rows = (await app.inject('/api/browse/home')).json().rows as { id: string; title: string; seeAll: string; items: { id: number; kind?: string }[] }[]
     const ids = rows.map((r) => r.id)
-    expect(ids.slice(0, 7)).toEqual(['trending', 'popular', 'top_rated', 'now_playing', 'tv-trending', 'tv-popular', 'tv-top_rated']) // no 'continue': nothing in progress here
+    // no 'continue' (nothing in progress); the fake's movie 'popular' list throws, so that row is dropped
+    expect(ids.slice(0, 6)).toEqual(['trending', 'top_rated', 'now_playing', 'tv-trending', 'tv-popular', 'tv-top_rated'])
     const tv = rows.find((r) => r.id === 'tv-popular')!
     expect(tv).toMatchObject({ title: 'Népszerű sorozatok', seeAll: '/browse/tvlist/popular' })
     expect(tv.items[0].kind).toBe('show')
@@ -429,7 +430,7 @@ Then append these tests inside the describe:
     expect(krimi).toMatchObject({ title: 'Krimi (sorozatok)', seeAll: '/browse/tvgenre/80' })
   })
 
-  it('shows never pick up a movie\\'s progress or availability; they get their own IMDb scores', async () => {
+  it('shows never pick up a movie\'s progress or availability; they get their own IMDb scores', async () => {
     const imdbTv = { forTmdb: vi.fn((ids: number[]) => new Map(ids.map((id) => [id, { imdbId: 'tt0944947', rating: 9.2, votes: 2400000 }]))) }
     const { app, progress, db } = setup(false, { imdbTv })
     progress.save({ tmdbId: 1399, position: 600, duration: 6000 })
