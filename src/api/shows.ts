@@ -22,7 +22,10 @@ const idOf = (v: string): number => {
 export function registerShowRoutes(app: FastifyInstance, deps: ShowsDeps): void {
   app.get<{ Params: { id: string } }>('/api/shows/:id', async (req): Promise<ShowPage> => {
     const id = idOf(req.params.id)
-    const show = await deps.tmdb.showDetails(id)
+    const show = await deps.tmdb.showDetails(id).catch((err: unknown) => {
+      if (err instanceof Error && /HTTP 404/.test(err.message)) throw new NotFoundError('Unknown show')
+      throw err
+    })
     deps.imdb?.remember(id, show.imdbId)
     const score = deps.imdb?.forImdb(show.imdbId) ?? null
     return { show, imdb: score ? { rating: score.rating, votes: score.votes } : null }

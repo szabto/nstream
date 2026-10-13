@@ -11,7 +11,7 @@ const show = {
 
 function setup() {
   const tmdb = {
-    showDetails: vi.fn(async () => show),
+    showDetails: vi.fn(async (id: number) => { if (id === 404) throw new Error('TMDB request failed: HTTP 404'); return show }),
     season: vi.fn(async (id: number, n: number) => {
       if (n === 9) throw new Error('TMDB request failed: HTTP 404')
       return { showId: id, number: n, name: '1. évad', overview: '', episodes: [{ number: 1, name: 'Közeleg a tél', overview: '', stillPath: null, runtime: 62, airDate: '2011-04-17', rating: 8 }] }
@@ -44,6 +44,7 @@ describe('shows API', () => {
     const { app } = setup()
     expect((await app.inject('/api/shows/1399/season/9')).statusCode).toBe(404)
     expect((await app.inject('/api/shows/abc')).statusCode).toBe(404)
+    expect((await app.inject('/api/shows/404')).statusCode).toBe(404)
     expect((await app.inject('/api/shows/1399/season/x')).statusCode).toBe(404)
   })
 })
