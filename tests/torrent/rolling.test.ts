@@ -214,3 +214,60 @@ describe('RollingController with WebTorrent\'s real Selections', () => {
     for (let p = 130; p <= 139; p++) expect(requestable(p)).toBe(true)
   })
 })
+
+describe('RollingController over several files (season packs)', () => {
+  // Two 50-piece files back to back: file 0 = pieces 0..49, file 1 = pieces 50..99.
+  const files = [{ offset: 0, length: 50 * PL }, { offset: 50 * PL, length: 50 * PL }]
+  function mk2() {
+    const f = fake()
+    const c = new RollingController(f.t, f.store, { fileOffset: 0, fileLength: 50 * PL, files, defaultFile: 0, readAheadSec: 5, keepBehindSec: 3, headTailPieces: 2 })
+    return { ...f, c }
+  }
+
+  it('initially pins only the default file\'s head and tail', () => {
+    const { t } = mk2()
+    expect(sorted(t.selected)).toEqual([0, 1, 48, 49])
+  })
+
+  it('a window on another file pins that file\'s head/tail and selects its window', () => {
+    const { t, c } = mk2()
+    c.setWindow(10, 50, 'b', 1) // 50 s over 50 pieces → one piece per second; file 1 starts at piece 50
+    expect(sorted(t.selected)).toEqual([0, 1, 48, 49, 50, 51, ...range(60, 65), 98, 99])
+    expect(c.windowInfo('b')).toEqual({ fromSec: 7, playheadSec: 10, toSec: 15, durationSec: 50 })
+  })
+
+  it('two owners on two files keep both windows; clearing the last owner of a file releases its pieces', async () => {
+    const { t, c, store, gain } = mk2()
+    c.setWindow(10, 50, 'a', 0)
+    c.setWindow(10, 50, 'b', 1)
+    for (const i of [10, 11, 60, 61]) gain(i)
+    await tick()
+    expect(sorted(store.held)).toEqual([10, 11, 60, 61])
+    c.clearWindow('b')
+    await tick()
+    expect(sorted(store.held)).toEqual([10, 11])
+    expect(sorted(t.selected).filter((i) => i >= 50)).toEqual([])
+  })
+
+  it('readers on a file read that file\'s pieces', () => {
+    const { t, c } = mk2()
+    c.setWindow(0, 50, 'x', 1) // gives file 1 a duration (bitrate) for the reader's read-ahead
+    c.clearWindow('x')
+    const r = c.openReader(5 * PL, 9 * PL, 1)
+    expect(sorted(t.selected).filter((i) => i >= 50 && i < 98)).toEqual([50, 51, ...range(55, 59)])
+    r.close()
+  })
+
+  it('a piece shared by two files stays while either needs it', async () => {
+    // File 0 ends mid-piece 49; file 1 starts in that same piece.
+    const f = fake()
+    const shared = [{ offset: 0, length: 49 * PL + 50 }, { offset: 49 * PL + 50, length: 51 * PL - 50 }]
+    const c = new RollingController(f.t, f.store, { fileOffset: 0, fileLength: shared[0].length, files: shared, defaultFile: 0, readAheadSec: 5, keepBehindSec: 3, headTailPieces: 1 })
+    c.setWindow(0, 50, 'b', 1) // file 1's head piece is 49, also file 0's tail
+    f.gain(49)
+    await tick()
+    c.clearWindow('b')
+    await tick()
+    expect(f.store.held.has(49)).toBe(true) // still file 0's pinned tail
+  })
+})
