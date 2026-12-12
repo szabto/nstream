@@ -10,6 +10,7 @@ import { TmdbClient } from './tmdb/client.ts'
 import { ProgressStore } from './library/progress.ts'
 import { SearchHistory } from './library/searchHistory.ts'
 import { ReleaseService } from './library/releases.ts'
+import { AvailabilityScanner } from './library/availabilityScanner.ts'
 import { EpisodeProgressStore } from './series/progress.ts'
 import { combinedReleases } from './series/releaseLookup.ts'
 import { SeriesReleaseService } from './series/releases.ts'
@@ -62,6 +63,7 @@ const history = new SearchHistory(db)
 const releases = new ReleaseService(db, ncore)
 const series = new SeriesReleaseService({ db, ncore })
 const episodes = new EpisodeProgressStore(db)
+const availability = new AvailabilityScanner({ db, tmdb, releases, series, log: { warn: (o, m) => app.log.warn(o, m) } })
 const getPrefs = () => {
   const s = settings.get()
   return { lang: s.lang, maxResolution: s.maxResolution, showAll: s.showAllReleases }
@@ -90,7 +92,7 @@ const app = buildApp({
     engine.setUploadLimit(uploadLimitBytesPerSec(s))
     manager.downloads.pump() // maxActiveDownloads may have grown
   } },
-  browse: { tmdb, progress, history, db, imdb, imdbTv, episodes, getLang: () => settings.get().lang },
+  browse: { tmdb, progress, history, db, imdb, imdbTv, episodes, availability, getLang: () => settings.get().lang },
   movies: { tmdb, releases, progress, db, imdb, getPrefs },
   shows: { tmdb, imdb: imdbTv, series, episodes, getPrefs },
   playback: { manager },

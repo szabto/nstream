@@ -13,9 +13,11 @@ it('routes and keys cards by kind (TMDB movie and TV ids overlap)', () => {
   expect(cardKey({ ...show, id: 603 })).toBe('show-603')
 })
 
-it('passesAvailability: "Only available" keeps series (availability unknown until playback lands)', () => {
+it('passesAvailability: "Only available" keeps only titles confirmed seeded (movies and series)', () => {
   expect(passesAvailability(movie, true)).toBe(false)
   expect(passesAvailability({ ...movie, availability: { available: true, checkedAt: 0 } }, true)).toBe(true)
-  expect(passesAvailability(show, true)).toBe(true)
+  expect(passesAvailability(show, true)).toBe(false)
+  expect(passesAvailability(show, true, { available: true })).toBe(true)
+  expect(passesAvailability(movie, true, { available: true })).toBe(true)
   expect(passesAvailability(movie, false)).toBe(true)
 })

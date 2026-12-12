@@ -70,6 +70,8 @@ export const api = {
   saveSettings: (patch: Partial<Settings>) => request<Settings>('PUT', '/api/settings', patch),
   logout: () => request<{ ok: true }>('POST', '/api/logout'),
   clearCache: () => request<{ removed: string[] }>('POST', '/api/cache/clear'),
+  availability: (items: { kind: 'movie' | 'show'; id: number }[]) =>
+    request<{ known: Record<string, { available: boolean; bestSeeders: number; checkedAt: number }>; pending: number }>('POST', '/api/availability', { items }),
   home: (offset = 0) => request<HomePage>('GET', `/api/browse/home?offset=${offset}`),
   grid: (kind: string, id: string, page: number) => request<GridPage>('GET', `/api/browse/grid/${encodeURIComponent(kind)}/${encodeURIComponent(id)}?page=${page}`),
   genres: () => request<{ movie: GenreTile[]; tv: GenreTile[] }>('GET', '/api/browse/genres'),

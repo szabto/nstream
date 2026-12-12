@@ -12,6 +12,7 @@ import { NotFoundError } from '../errors.ts'
 import { dailyShuffle } from '../library/dailyShuffle.ts'
 import type { ImdbScores } from '../library/imdbScores.ts'
 import { nextUpAired } from '../series/nextUp.ts'
+import type { AvailabilityScanner, MediaKey } from '../library/availabilityScanner.ts'
 import type { EpisodeProgressStore } from '../series/progress.ts'
 
 export interface CardMovie extends MovieSummary {
@@ -69,6 +70,8 @@ export interface BrowseDeps {
   imdbTv?: Pick<ImdbScores, 'forTmdb'>
   /** Per-episode progress: shows in Continue watching. */
   episodes?: Pick<EpisodeProgressStore, 'recentShows' | 'forShow'>
+  /** Background nCore availability checks ("Only available"). */
+  availability?: Pick<AvailabilityScanner, 'lookup'>
 }
 
 const LISTS: readonly ListKind[] = ['trending', 'popular', 'top_rated', 'now_playing']
@@ -274,6 +277,27 @@ export function registerBrowseRoutes(app: FastifyInstance, deps: BrowseDeps): vo
     const results = q ? annotate(db, progress, await tmdb.searchMulti(q, Number(req.query.page ?? 1)), deps.imdb, deps.imdbTv) : []
     return { results, recent: history.recent() }
   })
+
+  /** Known nCore availability for listed titles; unknown/stale ones are queued for a background check. */
+  app.post<{ Body: { items: MediaKey[] } }>(
+    '/api/availability',
+    {
+      schema: {
+        body: {
+          type: 'object',
+          required: ['items'],
+          properties: {
+            items: {
+              type: 'array',
+              maxItems: 500,
+              items: { type: 'object', required: ['kind', 'id'], properties: { kind: { enum: ['movie', 'show'] }, id: { type: 'integer' } } },
+            },
+          },
+        },
+      },
+    },
+    async (req) => deps.availability?.lookup(req.body.items) ?? { known: {}, pending: 0 },
+  )
 
   app.post<{ Body: { q: string } }>(
     '/api/search/history',
