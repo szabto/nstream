@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
 import Hls from 'hls.js'
 import { ApiError, api } from '../api.ts'
-import type { Availability, NextEpisode, PlaybackStatus, ReleaseGroup, SessionInfo, StorageMode } from '../api.ts'
+import type { Availability, NextEpisode, PlaybackStatus, ReleaseGroup, SessionInfo, StorageMode, SubtitleTrack } from '../api.ts'
 import { apiUrl, isTizen } from '../apiBase.ts'
 import { formatSpeed } from '../format.ts'
 import { keyAction } from '../nav/tvKeys.ts'
@@ -116,6 +116,8 @@ export function Player() {
   const [buffering, setBuffering] = useState(true)
   const [bufferingSince, setBufferingSince] = useState<number | null>(Date.now())
   const [subtitleId, setSubtitleId] = useState<string | null>(null)
+  /** The session's subtitle tracks, plus any downloaded during playback. */
+  const [subs, setSubs] = useState<SubtitleTrack[]>([])
   const [releases, setReleases] = useState<ReleaseGroup[]>([])
   const [title, setTitle] = useState('')
   const [year, setYear] = useState<number | null>(null)
@@ -286,6 +288,7 @@ export function Player() {
       if (epoch !== startEpoch.current) return
       sessionRef.current = s
       setSession(s)
+      setSubs(s.subtitles)
       setAudioIndex(s.audioIndex)
       setSubtitleId((cur) => s.burnedSubtitleId ?? (cur && s.subtitles.some((t) => t.id === cur && t.kind === 'text') ? cur : null))
       attachRef.current(s, epoch)
@@ -424,7 +427,7 @@ export function Player() {
   useEffect(() => {
     feederRef.current?.stop()
     feederRef.current = null
-    const track = session?.subtitles.find((t) => t.id === subtitleId)
+    const track = subs.find((t) => t.id === subtitleId)
     if (engine === 'avplay') {
       const p = avRef.current
       // Wait for AVPlay to finish opening: whether it plays the file or a playlist decides the route.
@@ -468,7 +471,7 @@ export function Player() {
     feeder.start()
     feederRef.current = feeder
     return () => feeder.stop()
-  }, [session, subtitleId, engine, native])
+  }, [session, subtitleId, engine, native, subs])
 
   const now = () => mediaRef.current?.time() ?? 0
 
@@ -501,7 +504,7 @@ export function Player() {
 
   const onSubtitle = (id: string | null) => {
     if (!session) return
-    const track = session.subtitles.find((t) => t.id === id)
+    const track = subs.find((t) => t.id === id)
     const needsBurn = track?.kind === 'image'
     if (needsBurn || session.burnedSubtitleId) {
       // switching to/from a burned-in track needs a new encode
@@ -626,7 +629,7 @@ export function Player() {
 
   const fallback = !!native?.fallbackReason
   const effectiveMode = session && fallback ? (session.hlsTimeOffset > 0 ? 'remux' : 'transcode') : session?.mode
-  const activeSub = session?.subtitles.find((t) => t.id === subtitleId)
+  const activeSub = subs.find((t) => t.id === subtitleId)
 
   const stalledNoPeers = buffering && bufferingSince !== null && Date.now() - bufferingSince > 30_000 && (status?.peers ?? 0) === 0
 
@@ -689,7 +692,9 @@ export function Player() {
           torrentId={session.torrentId}
           audio={session.audio}
           audioIndex={audioIndex}
-          subtitles={session.subtitles}
+          subtitles={subs}
+          sessionId={session.sessionId}
+          onSubtitlesChanged={(list, selectId) => { setSubs(list); if (selectId !== undefined) setSubtitleId(selectId) }}
           subtitleId={subtitleId}
           panel={panel}
           onPanelChange={setPanel}

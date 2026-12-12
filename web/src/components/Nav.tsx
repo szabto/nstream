@@ -3,7 +3,7 @@ import { Link, NavLink } from 'react-router'
 import { useFilter } from '../filter.tsx'
 
 export function Nav() {
-  const { onlyAvailable, setOnlyAvailable } = useFilter()
+  const { onlyAvailable, setOnlyAvailable, checking } = useFilter()
   const [scrolled, setScrolled] = useState(false)
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 20)
@@ -21,10 +21,11 @@ export function Nav() {
         <NavLink to="/torrents">Torrents</NavLink>
       </nav>
       <div className="nav__right">
-        <label className="toggle" title="Only show titles with a seeded nCore release (titles you've opened)">
+        <label className="toggle" title="Only show movies and series with a seeded nCore release (checked in the background)">
           <input type="checkbox" checked={onlyAvailable} onChange={(e) => setOnlyAvailable(e.target.checked)} />
           <span>Only available</span>
         </label>
+        {checking > 0 && <span className="muted" title="Checking nCore for seeded releases">checking {checking}…</span>}
         <NavLink to="/settings" className="nav__icon" aria-label="Settings">⚙</NavLink>
       </div>
     </header>

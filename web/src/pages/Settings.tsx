@@ -11,6 +11,9 @@ export function Settings() {
   const navigate = useNavigate()
   const [s, setS] = useState<S | null>(null)
   const [newKey, setNewKey] = useState('')
+  const [osKey, setOsKey] = useState('')
+  const [osUser, setOsUser] = useState<string | null>(null)
+  const [osPass, setOsPass] = useState('')
   const [note, setNote] = useState<string | null>(null)
   /** Memory limit being typed — the capacity table follows it before it is saved. */
   const [memDraft, setMemDraft] = useState<number | null>(null)
@@ -33,6 +36,19 @@ export function Settings() {
       setNote('Saved')
     } catch (err) {
       setNote(err instanceof ApiError && err.code === 'tmdb_key_invalid' ? 'TMDB rejected that key.' : 'Could not save.')
+    }
+  }
+
+  const saveOs = async (body: { apiKey: string | null; user?: string | null; pass?: string | null }) => {
+    try {
+      await api.saveOpenSubtitles(body)
+      setS(await api.settings())
+      setOsKey('')
+      setOsPass('')
+      setOsUser(null)
+      setNote(body.apiKey ? 'OpenSubtitles saved' : 'OpenSubtitles removed')
+    } catch (err) {
+      setNote(err instanceof ApiError ? err.message : 'Could not save.')
     }
   }
 
@@ -146,6 +162,21 @@ export function Settings() {
         <p className="muted">Current key: {s.tmdbKey}</p>
         <label>Replace key<input value={newKey} onChange={(e) => setNewKey(e.target.value)} /></label>
         <button className="btn" disabled={!newKey} onClick={() => save({ tmdbKey: newKey })}>Save key</button>
+      </section>
+      <section>
+        <h2>Subtitles (OpenSubtitles.com)</h2>
+        <p className="muted">
+          Lets the player download Hungarian subtitles for the exact file you're watching (Audio &amp; Subtitles → Download).
+          Get a free API key at opensubtitles.com → your profile → API consumers. Without an account the API allows only a few
+          downloads a day; adding your (free) account raises that.
+        </p>
+        <p className="muted">Current key: {s.opensubtitlesKey ?? 'none'}{s.opensubtitlesUser ? ` · account: ${s.opensubtitlesUser}` : ''}</p>
+        <label>API key<input value={osKey} placeholder={s.opensubtitlesKey ?? ''} onChange={(e) => setOsKey(e.target.value)} /></label>
+        <label>Username (optional)<input value={osUser ?? s.opensubtitlesUser ?? ''} autoComplete="off" onChange={(e) => setOsUser(e.target.value)} /></label>
+        <label>Password (optional)<input type="password" value={osPass} autoComplete="new-password" onChange={(e) => setOsPass(e.target.value)} /></label>
+        <button className="btn" disabled={!osKey && !s.opensubtitlesKey}
+          onClick={() => saveOs({ apiKey: osKey || s.opensubtitlesKey, user: osUser ?? s.opensubtitlesUser, pass: osPass || null })}>Save</button>
+        {s.opensubtitlesKey && <button className="btn" onClick={() => saveOs({ apiKey: null })}>Remove</button>}
       </section>
       {note && <p className="muted">{note}</p>}
     </main>

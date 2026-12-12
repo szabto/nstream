@@ -21,6 +21,10 @@ export interface Settings {
   maxTranscodes: number
   /** Background downloads running at once; the rest wait in the queue (FIFO). */
   maxActiveDownloads: number
+  /** OpenSubtitles.com API key (subtitle search/download); null = off. */
+  opensubtitlesKey: string | null
+  /** Optional OpenSubtitles account (password in the secret store): a higher daily download quota. */
+  opensubtitlesUser: string | null
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -37,6 +41,8 @@ export const DEFAULT_SETTINGS: Settings = {
   uploadLimitKbps: 0,
   maxTranscodes: 3,
   maxActiveDownloads: 3,
+  opensubtitlesKey: null,
+  opensubtitlesUser: null,
 }
 
 /** kbit/s → bytes/s for the torrent client's throttle (0 stays 0 = unlimited). */

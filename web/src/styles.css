@@ -508,3 +508,12 @@ body:has(.home__rows[data-pin-rows]) .nav--solid { background: linear-gradient(r
 .end-card__label { color: var(--muted); font-size: 13px; text-transform: uppercase; letter-spacing: .06em; }
 .end-card__title { font-size: 20px; }
 @media (max-width: 640px) { .end-card { right: 16px; left: 16px; bottom: 96px; } }
+
+/* Subtitle download panel (OpenSubtitles results). */
+.panel--subsearch { width: min(560px, calc(100vw - 2 * var(--gutter))); }
+.panel--subsearch .panel__item { display: grid; gap: 2px; }
+.subsearch__release { color: #eee; word-break: break-all; font-size: 14px; }
+.subsearch__meta { color: var(--muted); font-size: 12px; }
+.subsearch__match { color: #46d369; }
+.subsearch__close { color: #e5b94a; }
+.panel__item--action { color: #fff; margin-top: 6px; border-top: 1px solid rgba(255,255,255,.1); }

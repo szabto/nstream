@@ -5,8 +5,9 @@ import { formatClock } from '../format.ts'
 import { releaseChips } from '../releaseLabel.ts'
 import { audioLabel, modeLabel, subtitleLabel } from './labels.ts'
 import type { MediaControl } from './media.ts'
+import { SubtitleSearch } from './SubtitleSearch.tsx'
 
-export type Panel = null | 'tracks' | 'quality'
+export type Panel = null | 'tracks' | 'quality' | 'subsearch'
 
 interface Props {
   media: MediaControl | null
@@ -34,6 +35,9 @@ interface Props {
   onQuality: (torrentId: string) => void
   onAudio: (index: number) => void
   onSubtitle: (id: string | null) => void
+  sessionId: string
+  /** Downloaded subtitles changed the track list; `selectId` (if given) is shown right away. */
+  onSubtitlesChanged: (subtitles: SubtitleTrack[], selectId?: string | null) => void
   /**
    * Samsung TV app: no on-screen Back (the remote has one), no volume (the remote's volume keys
    * drive the TV) and no fullscreen (the app is always full screen) — whatever the engine.
@@ -141,7 +145,18 @@ export function Controls(p: Props) {
             {p.subtitles.map((t) => (
               <button key={t.id} className={`panel__item ${t.id === p.subtitleId ? 'is-active' : ''}`} onClick={() => { setPanel(null); p.onSubtitle(t.id) }}>{subtitleLabel(t)}</button>
             ))}
+            <button className="panel__item panel__item--action" onClick={() => setPanel('subsearch')}>＋ Download Hungarian subtitles…</button>
           </div>
+        </div>
+      )}
+
+      {panel === 'subsearch' && (
+        <div className="panel panel--subsearch" ref={panelRef}>
+          <SubtitleSearch
+            sessionId={p.sessionId}
+            onDownloaded={(list, track) => p.onSubtitlesChanged(list, track.id)}
+            onClose={() => setPanel(null)}
+          />
         </div>
       )}
 
