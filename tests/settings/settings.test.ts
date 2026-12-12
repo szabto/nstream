@@ -21,6 +21,8 @@ describe('SettingsStore', () => {
       uploadLimitKbps: 0,
       maxTranscodes: 3,
       maxActiveDownloads: 3,
+      opensubtitlesKey: null,
+      opensubtitlesUser: null,
     })
     s.update({ lang: 'en', cacheLimitGb: 50 })
     expect(new SettingsStore(db).get()).toMatchObject({ lang: 'en', cacheLimitGb: 50, maxResolution: '1080p' })

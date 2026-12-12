@@ -23,6 +23,9 @@ export type { GenreTile, GridPage, HomePage, CardMovie, Row, ReleasesPayload, Pr
 export type { Release } from '../../src/ncore/types.ts'
 export type { ReleaseGroup } from '../../src/ncore/ranking.ts'
 export type { AudioTrack, SubtitleTrack } from '../../src/transcode/probe.ts'
+export type { RankedCandidate as SubtitleCandidate } from '../../src/subtitles/service.ts'
+import type { RankedCandidate } from '../../src/subtitles/service.ts'
+import type { SubtitleTrack as SubTrack } from '../../src/transcode/probe.ts'
 export type { MediaSummary, OutputSummary, ReleaseSummary } from '../../src/playback/summary.ts'
 export type { Encoder } from '../../src/transcode/encoders.ts'
 
@@ -72,6 +75,11 @@ export const api = {
   clearCache: () => request<{ removed: string[] }>('POST', '/api/cache/clear'),
   availability: (items: { kind: 'movie' | 'show'; id: number }[]) =>
     request<{ known: Record<string, { available: boolean; bestSeeders: number; checkedAt: number }>; pending: number }>('POST', '/api/availability', { items }),
+  subtitleSearch: (sessionId: string) => request<{ configured: boolean; results: RankedCandidate[] }>('GET', `/api/sessions/${sessionId}/subtitles/search`),
+  downloadSubtitle: (sessionId: string, c: Pick<RankedCandidate, 'fileId' | 'release' | 'language' | 'hashMatch'>) =>
+    request<{ track: SubTrack; subtitles: SubTrack[] }>('POST', `/api/sessions/${sessionId}/subtitles`, { fileId: c.fileId, release: c.release, language: c.language, hashMatch: c.hashMatch }),
+  removeSubtitle: (sessionId: string, trackId: string) => request<{ subtitles: SubTrack[] }>('DELETE', `/api/sessions/${sessionId}/subtitles/${trackId}`),
+  saveOpenSubtitles: (body: { apiKey: string | null; user?: string | null; pass?: string | null }) => request<{ ok: true }>('PUT', '/api/settings/opensubtitles', body),
   home: (offset = 0) => request<HomePage>('GET', `/api/browse/home?offset=${offset}`),
   grid: (kind: string, id: string, page: number) => request<GridPage>('GET', `/api/browse/grid/${encodeURIComponent(kind)}/${encodeURIComponent(id)}?page=${page}`),
   genres: () => request<{ movie: GenreTile[]; tv: GenreTile[] }>('GET', '/api/browse/genres'),

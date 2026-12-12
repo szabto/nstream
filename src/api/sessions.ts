@@ -114,7 +114,7 @@ export function registerSessionRoutes(app: FastifyInstance, deps: { manager: Pla
   })
 
   app.get<{ Params: { id: string; file: string } }>('/stream/:id/subs/:file', async (req, reply) => {
-    const m = /^((?:emb|ext)-\d+)\.vtt$/.exec(req.params.file)
+    const m = /^((?:emb|ext|dl)-\d+)\.vtt$/.exec(req.params.file)
     if (!m) throw new NotFoundError('Bad subtitle name')
     reply.type('text/vtt; charset=utf-8').header('cache-control', 'no-store')
     return manager.subtitle(req.params.id, m[1])

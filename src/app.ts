@@ -14,6 +14,8 @@ import { registerShowRoutes } from './api/shows.ts'
 import type { ShowsDeps } from './api/shows.ts'
 import type { MoviesDeps } from './api/movies.ts'
 import { registerSessionRoutes } from './api/sessions.ts'
+import { registerSubtitleRoutes } from './api/subtitles.ts'
+import type { SubtitlesDeps } from './api/subtitles.ts'
 import { registerTorrentRoutes } from './api/torrents.ts'
 import { registerDownloadRoutes } from './api/downloads.ts'
 import { registerEmbedRoutes } from './api/embed.ts'
@@ -32,6 +34,7 @@ export interface AppDeps {
   playback: { manager: PlaybackManager }
   torrents: TorrentsDeps
   downloads: DownloadsDeps
+  subtitles?: SubtitlesDeps
 }
 
 // A Tizen TV loads these assets from file://, but the browser build is still served by this
@@ -163,6 +166,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   registerSessionRoutes(app, deps.playback)
   registerTorrentRoutes(app, deps.torrents)
   registerDownloadRoutes(app, deps.downloads)
+  if (deps.subtitles) registerSubtitleRoutes(app, deps.subtitles)
   registerEmbedRoutes(app)
   if (fs.existsSync(deps.config.webDist)) registerStatic(app, deps.config.webDist)
   return app

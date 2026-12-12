@@ -51,7 +51,7 @@ const settingsSchema = {
 } as const
 
 function masked(s: Settings): Settings {
-  return { ...s, tmdbKey: s.tmdbKey ? `••••${s.tmdbKey.slice(-4)}` : null }
+  return { ...s, tmdbKey: s.tmdbKey ? `••••${s.tmdbKey.slice(-4)}` : null, opensubtitlesKey: s.opensubtitlesKey ? `••••${s.opensubtitlesKey.slice(-4)}` : null }
 }
 
 export function registerSetupRoutes(app: FastifyInstance, deps: SetupDeps): void {

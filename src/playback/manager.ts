@@ -149,6 +149,8 @@ export interface ManagerDeps {
   /** Per-episode progress (absent: episode progress is not kept). */
   episodes?: Pick<EpisodeProgressStore, 'get' | 'save'>
   createSession?: (opts: HlsSessionOptions) => HlsLike
+  /** Subtitles downloaded from OpenSubtitles, kept per torrent file (`dl-<id>` tracks). */
+  downloadedSubtitles?: { list(torrentId: string, fileIndex: number): SubtitleTrack[]; read(torrentId: string, fileIndex: number, trackId: string): string }
   idleMs?: number
   maxHeight?: number
   now?: () => number
@@ -348,7 +350,11 @@ export class PlaybackManager {
     const { id, entry } = session
     const media = await this.mediaInfo(entry, session.fileIndex, `${this.deps.internalBaseUrl}/internal/file/${id}`)
     session.info = media
-    session.subtitles = [...media.subtitles, ...externalSubtitleTracks(entry.torrent, session.fileIndex)]
+    session.subtitles = [
+      ...media.subtitles,
+      ...externalSubtitleTracks(entry.torrent, session.fileIndex),
+      ...(this.deps.downloadedSubtitles?.list(session.torrentId, session.fileIndex) ?? []),
+    ]
 
     const audioIndex = req.audioIndex !== undefined ? req.audioIndex : pickAudio(media.audio, settings.lang)
     const chosenSub = req.subtitleId ? session.subtitles.find((s) => s.id === req.subtitleId) : undefined
@@ -511,8 +517,38 @@ export class PlaybackManager {
     const track = s.subtitles.find((t) => t.id === subId && t.kind === 'text')
     if (!track) throw new NotFoundError(`Unknown subtitle ${subId}`)
     if (!track.external) return this.hls(sessionId).subtitleVtt(track.index)
+    if (track.id.startsWith('dl-')) {
+      if (!this.deps.downloadedSubtitles) throw new NotFoundError(`Unknown subtitle ${subId}`)
+      return this.deps.downloadedSubtitles.read(s.torrentId, s.fileIndex, track.id)
+    }
     const raw = (await s.entry.torrent.readFile(track.index)).toString('utf8')
     return track.codec === 'webvtt' ? raw : srtToVtt(raw)
+  }
+
+  /** What the subtitle search needs about the session's video (the file for its OpenSubtitles hash). */
+  subtitleContext(sessionId: string): { tmdbId: number; torrentId: string; fileIndex: number; episode: { season: number; number: number } | null; file: StreamableFile; releaseName: string | null } {
+    const s = this.get(sessionId)
+    return {
+      tmdbId: s.tmdbId,
+      torrentId: s.torrentId,
+      fileIndex: s.fileIndex,
+      episode: s.episode,
+      file: s.entry.torrent.file(s.fileIndex),
+      releaseName: this.deps.releases.find(s.torrentId)?.release.name ?? null,
+    }
+  }
+
+  /** A freshly downloaded subtitle joins the session's track list (replacing one with the same id). */
+  addSubtitle(sessionId: string, track: SubtitleTrack): SubtitleTrack[] {
+    const s = this.get(sessionId)
+    s.subtitles = [...s.subtitles.filter((t) => t.id !== track.id), track]
+    return s.subtitles
+  }
+
+  removeSubtitle(sessionId: string, trackId: string): SubtitleTrack[] {
+    const s = this.get(sessionId)
+    s.subtitles = s.subtitles.filter((t) => t.id !== trackId)
+    return s.subtitles
   }
 
   status(sessionId: string): PlaybackStatus {

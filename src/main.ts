@@ -11,6 +11,10 @@ import { ProgressStore } from './library/progress.ts'
 import { SearchHistory } from './library/searchHistory.ts'
 import { ReleaseService } from './library/releases.ts'
 import { AvailabilityScanner } from './library/availabilityScanner.ts'
+import { OpenSubtitlesClient } from './subtitles/opensubtitles.ts'
+import { SubtitleService } from './subtitles/service.ts'
+import { osAccount } from './api/subtitles.ts'
+import path from 'node:path'
 import { EpisodeProgressStore } from './series/progress.ts'
 import { combinedReleases } from './series/releaseLookup.ts'
 import { SeriesReleaseService } from './series/releases.ts'
@@ -69,6 +73,22 @@ const getPrefs = () => {
   return { lang: s.lang, maxResolution: s.maxResolution, showAll: s.showAllReleases }
 }
 
+const openSubtitles = new OpenSubtitlesClient({
+  getApiKey: () => settings.get().opensubtitlesKey,
+  getCredentials: async () => {
+    const user = settings.get().opensubtitlesUser
+    const pass = user ? await secrets.get(osAccount(user)) : null
+    return user && pass ? { user, pass } : null
+  },
+})
+const subtitleService = new SubtitleService({
+  dir: path.join(config.dataDir, 'subtitles'),
+  provider: openSubtitles,
+  tmdb,
+  // Hungarian first; English as a fallback list entry when the UI language is English.
+  languages: () => (settings.get().lang === 'en' ? ['en', 'hu'] : ['hu']),
+})
+
 const engine = new TorrentEngine({ dir: config.torrentDir, spillDir: config.spillDir })
 engine.setUploadLimit(uploadLimitBytesPerSec(settings.get()))
 const cache = new CacheIndex(db, Date.now, config.torrentDir)
@@ -84,6 +104,7 @@ const manager = new PlaybackManager({
   hlsDir: config.hlsDir,
   internalBaseUrl: `http://127.0.0.1:${config.port}`,
   getSettings: () => settings.get(),
+  downloadedSubtitles: subtitleService,
   onError: (msg, err) => app.log.error({ err: errText(err) }, msg),
 })
 const app = buildApp({
@@ -98,6 +119,7 @@ const app = buildApp({
   playback: { manager },
   torrents: { manager, cache, getSettings: () => settings.get(), tmdb },
   downloads: { downloads: manager.downloads, tmdb },
+  subtitles: { manager, subtitles: subtitleService, provider: openSubtitles, settings, secrets },
 })
 
 setInterval(() => {
